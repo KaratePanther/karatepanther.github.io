@@ -6,23 +6,27 @@
   <meta name="robots" content="noindex, nofollow" />
   <meta name="referrer" content="no-referrer" />
   <title>Di Murano — отзыв</title>
-  <!-- Review QR redirect: counts the scan (GA4 event qr_scan), then sends the
-       visitor straight to the Yandex Maps review form. No gating, no form here. -->
+  <!-- Review QR redirect: counts the scan with one direct GA4 beacon (page_view +
+       qr_scan, no gtag.js — it batches hits for ~5 s, too slow for a redirect), then
+       sends the visitor straight to the Yandex Maps review form. No gating, no form. -->
   <noscript><meta http-equiv="refresh" content="0; url=https://yandex.ru/maps/org/1251989172/reviews/?add-review=true" /></noscript>
-  <script async src="https://www.googletagmanager.com/gtag/js?id=G-LN5WKNMNR1"></script>
   <script>
-    var TARGET = 'https://yandex.ru/maps/org/1251989172/reviews/?add-review=true';
-    var gone = false;
-    function go() { if (!gone) { gone = true; location.replace(TARGET); } }
-    window.dataLayer = window.dataLayer || [];
-    function gtag(){dataLayer.push(arguments);}
-    gtag('js', new Date());
-    gtag('config', 'G-LN5WKNMNR1');
-    gtag('event', 'qr_scan', {
-      qr_id: 'dm-crocus', shop: 'crocus', business: 'dimurano',
-      transport_type: 'beacon', event_callback: go
-    });
-    setTimeout(go, 900);
+    (function () {
+      var TARGET = 'https://yandex.ru/maps/org/1251989172/reviews/?add-review=true';
+      try {
+        var now = Date.now(), r = Math.floor(Math.random() * 2147483647);
+        var q = 'v=2&tid=G-LN5WKNMNR1&cid=' + r + '.' + Math.floor(now / 1000) +
+          '&sid=' + Math.floor(now / 1000) + '&sct=1&seg=1&_s=1&_ss=1&_fv=1&_nsi=1' +
+          '&ul=' + encodeURIComponent(navigator.language || '') +
+          '&dl=' + encodeURIComponent(location.href) + '&dt=' + encodeURIComponent(document.title);
+        var body = 'en=page_view\nen=qr_scan&ep.qr_id=dm-crocus&ep.shop=crocus&ep.business=dimurano';
+        var u = 'https://region1.google-analytics.com/g/collect?' + q;
+        if (!(navigator.sendBeacon && navigator.sendBeacon(u, body))) {
+          fetch(u, { method: 'POST', body: body, keepalive: true, mode: 'no-cors' });
+        }
+      } catch (e) {}
+      setTimeout(function () { location.replace(TARGET); }, 150);
+    })();
   </script>
   <style>
     body { font: 17px/1.4 -apple-system, system-ui, sans-serif; display: grid; place-items: center;
