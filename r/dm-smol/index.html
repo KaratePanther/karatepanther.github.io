@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="referrer" content="no-referrer" />
+  <title>Di Murano — отзыв</title>
+  <!-- Review QR redirect: counts the scan (GA4 event qr_scan), then sends the
+       visitor straight to the Yandex Maps review form. No gating, no form here. -->
+  <noscript><meta http-equiv="refresh" content="0; url=https://yandex.ru/maps/org/1233233069/reviews/?add-review=true" /></noscript>
+  <script async src="https://www.googletagmanager.com/gtag/js?id=G-LN5WKNMNR1"></script>
+  <script>
+    var TARGET = 'https://yandex.ru/maps/org/1233233069/reviews/?add-review=true';
+    var gone = false;
+    function go() { if (!gone) { gone = true; location.replace(TARGET); } }
+    window.dataLayer = window.dataLayer || [];
+    function gtag(){dataLayer.push(arguments);}
+    gtag('js', new Date());
+    gtag('config', 'G-LN5WKNMNR1');
+    gtag('event', 'qr_scan', {
+      qr_id: 'dm-smol', shop: 'smolenskaya', business: 'dimurano',
+      transport_type: 'beacon', event_callback: go
+    });
+    setTimeout(go, 900);
+  </script>
+  <style>
+    body { font: 17px/1.4 -apple-system, system-ui, sans-serif; display: grid; place-items: center;
+           min-height: 90vh; margin: 0; color: #222; text-align: center; }
+    a { color: #c00; }
+  </style>
+</head>
+<body>
+  <p>Открываем Яндекс Карты…<br /><a href="https://yandex.ru/maps/org/1233233069/reviews/?add-review=true">Нажмите, если не открылось</a></p>
+</body>
+</html>
