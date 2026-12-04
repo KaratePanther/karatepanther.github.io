@@ -259,6 +259,47 @@
   }
   .toast.show { opacity: 1; }
   .toast.error { background: #874040; }
+
+  /* one-tap Done per set */
+  .done-btn {
+    background: #2d8757; color: #fff; border: none; border-radius: 4px;
+    padding: 4px 12px; font-size: 0.85em; min-height: 32px; font-weight: 600;
+  }
+  .round-btns { display: flex; gap: 6px; }
+  .round-card.done { border-left-color: #2d8757; opacity: 0.72; }
+  .round-card.done .round-label span::after { content: " ✓"; color: #2d8757; }
+  .ghost-last { color: #777; font-size: 0.85em; margin-left: 6px; }
+
+  /* reps-in-reserve chips (write RPE into the table) */
+  .rir-chips { display: flex; gap: 4px; flex: 1 1 100%; }
+  .rir-chip {
+    flex: 1; min-width: 0; padding: 4px 0; min-height: 44px; background: #333;
+    border-radius: 6px; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    line-height: 1.1;
+  }
+  .rir-chip .rir { font-weight: 700; font-size: 0.95em; }
+  .rir-chip .rpe { font-size: 0.68em; color: #999; }
+  .rir-chip.selected { background: #2d8757; }
+  .rir-chip.selected .rpe { color: #d5f0e0; }
+  .rir-cap { color: #888; font-size: 0.75em; margin: 2px 0 0; flex: 1 1 100%; }
+
+  /* bottom dock: total, projected finish, next set */
+  .dock {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 90;
+    background: rgba(30,30,30,0.96); border-top: 1px solid #3a3a3a;
+    padding: 8px 116px calc(8px + env(safe-area-inset-bottom)) 12px;
+    display: none; align-items: center; gap: 12px; min-height: 66px;
+    -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+  }
+  .dock.show { display: flex; }
+  .dock-time { flex: none; display: flex; flex-direction: column; font-variant-numeric: tabular-nums; }
+  .dock-time .dt { font-size: 1.35em; font-weight: 800; color: #fff; line-height: 1; }
+  .dock-eta { font-size: 0.72em; color: #8fc9a6; margin-top: 3px; }
+  .dock-eta.over { color: #e08a86; }
+  .dock-next { flex: 1; min-width: 0; font-size: 0.85em; color: #ccc; }
+  .dock-next .nx { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dock-next .nx b { color: #b0d4ff; }
+  .dock-next .cut { color: #e0b04a; font-size: 0.9em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 </style>
 </head>
 <body>
@@ -276,6 +317,11 @@
 <div class="timer-fab" id="timerFab" onclick="toggleTimerMenu()">
   <div class="label">TIMER</div>
   <div class="time" id="timerDisplay">—</div>
+</div>
+
+<div class="dock" id="dock" onclick="jumpToNext()">
+  <div class="dock-time"><span class="dt" id="dockTotal">0:00</span><span class="dock-eta" id="dockEta"></span></div>
+  <div class="dock-next" id="dockNext"></div>
 </div>
 
 <div class="toast" id="toast"></div>
@@ -408,6 +454,8 @@ function parseFeedbackSection(heading, lines) {
     const m = ln.match(/^-\s*\*\*([^*]+)\*\*\s*:\s*(.*)$/);
     if (m) fields.push({ label: m[1].trim(), value: m[2].trim() });
   }
+  // a dedicated place for questions, so they don't get buried in exercise notes
+  if (!fields.some(f => /question/i.test(f.label))) fields.push({ label: "Questions for Claude", value: "" });
   return { type: "feedback", heading, fields };
 }
 
@@ -576,6 +624,7 @@ function getColumnKinds(table) {
   return table.headers.map((hdr, c) => {
     const h = (hdr || "").toLowerCase().trim();
     if (c === 0) return "ro";                                   // set/round label
+    if (/^(last|prev)/.test(h)) return "ghost";                 // last session's result, shown grey next to the target
     // Planned columns are read-only — checked FIRST so "Plan RPE" stays read-only
     if (/plan|target|prescrib/.test(h)) return "ro";
     if (/load/.test(h)) return "text";                          // actual load: prefilled, editable
@@ -586,7 +635,30 @@ function getColumnKinds(table) {
   });
 }
 
-// Compact RPE slider (1–10, 0.5 steps). Stays blank until first touch so we don't
+// Reps-in-reserve chips: one tap per set. Writes the matching RPE into the table
+// (RPE scale: 7 = 3 left · 8 = 2 · 9 = 1 · 10 = none). Tap the selected chip again to clear.
+const RIR_CHIPS = [["3+", "7"], ["2–3", "7.5"], ["2", "8"], ["1–2", "8.5"], ["1", "9"], ["0–1", "9.5"], ["0", "10"]];
+function makeRirField(initial, onSet) {
+  const wrap = document.createElement("div");
+  wrap.className = "rir-chips";
+  const cur = initial != null && String(initial).trim() !== "" ? String(parseFloat(initial)) : "";
+  RIR_CHIPS.forEach(([lab, rpe]) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "rir-chip" + (cur === rpe ? " selected" : "");
+    b.innerHTML = `<span class="rir">${lab}</span><span class="rpe">${rpe}</span>`;
+    b.onclick = (e) => {
+      e.stopPropagation();
+      const was = b.classList.contains("selected");
+      wrap.querySelectorAll(".rir-chip").forEach(x => x.classList.remove("selected"));
+      if (was) onSet(""); else { b.classList.add("selected"); onSet(rpe); }
+    };
+    wrap.appendChild(b);
+  });
+  return wrap;
+}
+
+// Compact RPE slider (1–10, 0.5 steps). Kept for reference; the table now uses makeRirField. Stays blank until first touch so we don't
 // fabricate a value the user never set. Returns the field element.
 function makeRpeField(initial, onSet) {
   const wrap = document.createElement("div");
@@ -612,9 +684,11 @@ function render() {
   app.innerHTML = "";
   if (!state.model) {
     renderWelcome(app);
+    updateDock();
     return;
   }
   renderSession(app);
+  updateDock();
 }
 
 function renderWelcome(app) {
@@ -699,6 +773,7 @@ function renderSession(app) {
     m.sections.forEach((sec, idx) => {
       const card = document.createElement("div");
       card.className = "card";
+      card.id = "sec-" + idx;
       renderOneSection(card, sec, idx, false);
       app.appendChild(card);
     });
@@ -778,19 +853,33 @@ function renderBlock(card, sec, idx, focus) {
     const kinds = getColumnKinds(sec.table);
     sec.table.data.forEach((row, ri) => {
       const rc = document.createElement("div");
-      rc.className = "round-card";
+      rc.className = "round-card" + (rowDone(sec, ri) ? " done" : "");
       const label = document.createElement("div");
       label.className = "round-label";
       const roundName = row[0] || `Set ${ri + 1}`;
-      label.innerHTML = `<span>Round ${escapeHtml(roundName)}</span>`;
+      label.innerHTML = `<span>Set ${escapeHtml(roundName)}</span>`;
+      const btns = document.createElement("div");
+      btns.className = "round-btns";
+      if (!rowDone(sec, ri)) {
+        // one tap: log the target reps into every empty Actual field, then start the rest
+        const doneBtn = document.createElement("button");
+        doneBtn.className = "done-btn";
+        doneBtn.textContent = "✓ Done";
+        doneBtn.onclick = (e) => { e.stopPropagation(); completeSet(sec, ri, restSecs); };
+        btns.appendChild(doneBtn);
+      }
       const restBtn = document.createElement("button");
       restBtn.className = "rest-btn";
       restBtn.textContent = `Rest ${fmtRest(restSecs)}`;
       restBtn.onclick = (e) => { e.stopPropagation(); startTimer(restSecs); };
-      label.appendChild(restBtn);
+      btns.appendChild(restBtn);
+      label.appendChild(btns);
       rc.appendChild(label);
+      const ghostIdx = kinds.findIndex(k => k === "ghost");
+      const targetIdx = sec.table.headers.findIndex(h => /target/i.test(h));
 
       for (let ci = 1; ci < sec.table.headers.length; ci++) {
+        if (kinds[ci] === "ghost") continue;
         const fld = document.createElement("div");
         fld.className = "field";
         const lab = document.createElement("div");
@@ -806,18 +895,24 @@ function renderBlock(card, sec, idx, focus) {
             sec.table.data[ri][ci] = inp.value;
             ensureTotalStarted();   // first entry starts the total clock; NO auto rest timer
             autosave();
+            rc.classList.toggle("done", rowDone(sec, ri));
           };
           fld.appendChild(inp);
         } else if (kinds[ci] === "rpe") {
-          fld.appendChild(makeRpeField(row[ci], (v) => {
+          lab.textContent = "Reps left (RIR)";
+          fld.appendChild(makeRirField(row[ci], (v) => {
             sec.table.data[ri][ci] = v;
-            ensureTotalStarted();
+            if (v) ensureTotalStarted();
             autosave();
+            rc.classList.toggle("done", rowDone(sec, ri));
           }));
         } else { // read-only planned value
           const pre = document.createElement("div");
           pre.className = "field-prefill planned";
           pre.innerHTML = mdInline(row[ci] || "—");
+          if (ci === targetIdx && ghostIdx > 0 && (row[ghostIdx] || "").trim()) {
+            pre.innerHTML += `<span class="ghost-last">· last ${mdInline(row[ghostIdx])}</span>`;
+          }
           fld.appendChild(pre);
         }
         rc.appendChild(fld);
@@ -1026,6 +1121,7 @@ function persist() {
 function autosave() {
   state.dirty = true;
   persist();
+  updateDock();
 }
 
 function hasAutosave() {
@@ -1061,6 +1157,7 @@ function fillDerivedFeedback() {
 }
 
 function copyMarkdown() {
+  if (!confirmComplete()) return;
   fillDerivedFeedback();
   const md = serialize(state.model);
   navigator.clipboard.writeText(md).then(
@@ -1070,6 +1167,7 @@ function copyMarkdown() {
 }
 
 async function saveToObsidian() {
+  if (!confirmComplete()) return;
   fillDerivedFeedback();
   const md = serialize(state.model);
   const path = SESSION_PATH_PREFIX + state.filename;
@@ -1103,6 +1201,7 @@ function recomputeTotal() {
   const el = document.getElementById("totalDisplay");
   if (el) el.textContent = fmtClock(state.totalSeconds);
   updateRing();
+  updateDock();
 }
 
 function startTotal() {
@@ -1520,6 +1619,179 @@ function beep(freq = 880, dur = 0.6, vol = 0.5) {
     g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
     o.stop(t + dur + 0.05);   // never close the shared ctx — reused for every beep
   } catch (e) { console.warn("beep failed", e); }
+}
+
+//---------------------------------------------------------
+// Set completion, pre-send check, bottom dock
+//---------------------------------------------------------
+// Columns that hold what actually happened (reps), not load or notes
+function repCols(tbl, kinds) {
+  return tbl.headers.map((h, i) => i).filter(i => i > 0 && kinds[i] === "text" && !/load|notes?/i.test(tbl.headers[i]));
+}
+
+// A set counts as done once any reps or RPE are in
+function rowDone(sec, ri) {
+  const t = sec.table, k = getColumnKinds(t), row = t.data[ri];
+  return repCols(t, k).concat(k.map((x, i) => x === "rpe" ? i : -1).filter(i => i > 0))
+    .some(i => (row[i] || "").trim() !== "");
+}
+
+// Leading number of the Target cell: "9, RPE ≤8" → "9", "10 reps" → "10"
+function targetReps(tbl, row) {
+  const ti = tbl.headers.findIndex(h => /target/i.test(h));
+  if (ti < 0) return "";
+  const m = (row[ti] || "").replace(/\*/g, "").match(/^\s*(\d+(?:\.\d+)?)/);
+  return m ? m[1] : "";
+}
+
+function completeSet(sec, ri, restSecs) {
+  const t = sec.table, k = getColumnKinds(t), row = t.data[ri];
+  const reps = targetReps(t, row);
+  if (reps) for (const i of repCols(t, k)) if (!(row[i] || "").trim()) row[i] = reps;
+  ensureTotalStarted();
+  autosave();
+  startTimer(restSecs);
+  rerenderKeepScroll();
+}
+
+function rerenderKeepScroll() {
+  const main = document.getElementById("app");
+  const y = window.scrollY, my = main.scrollTop;
+  render();
+  window.scrollTo(0, y);
+  main.scrollTop = my;
+}
+
+function blockLetter(heading) {
+  const m = heading.match(/^([A-Z][0-9]?)\s*[—-]/);
+  return m ? m[1] : heading.split("(")[0].trim();
+}
+
+// Sets that have something logged but not everything (e.g. RPE in, reps missing)
+function missingEntries() {
+  const out = [];
+  if (!state.model) return out;
+  for (const sec of state.model.sections) {
+    if (sec.type !== "block" || !sec.table) continue;
+    const t = sec.table, k = getColumnKinds(t);
+    const cols = repCols(t, k).concat(k.map((x, i) => x === "rpe" ? i : -1).filter(i => i > 0));
+    t.data.forEach(row => {
+      const filled = cols.filter(i => (row[i] || "").trim());
+      if (!filled.length || filled.length === cols.length) return;
+      const miss = cols.filter(i => !(row[i] || "").trim()).map(i => t.headers[i]);
+      out.push(`${blockLetter(sec.heading)} set ${row[0]}: no ${miss.join(", ")}`);
+    });
+  }
+  return out;
+}
+
+function confirmComplete() {
+  const miss = missingEntries();
+  if (!miss.length) return true;
+  return confirm("Some sets are half-filled:\n\n" + miss.join("\n") + "\n\nSend anyway?");
+}
+
+// Sections that aren't work: never count them as "next" or as remaining sets
+function isPassiveSection(sec) {
+  return sec.type === "feedback" || sec.type === "next" || /skip|^feedback|next session/i.test(sec.heading);
+}
+
+function isPerSide(tbl) { return tbl.headers.some(h => /^[lr] actual/i.test(h.trim())); }
+
+// Same arithmetic as the Est. time line: each remaining set ≈ 3 min, per-side rows count twice
+function remainingSeconds() {
+  let sets = 0, cool = 0;
+  for (const sec of state.model.sections) {
+    if (isPassiveSection(sec)) continue;
+    if (sec.type === "block" && sec.table) {
+      const per = isPerSide(sec.table) ? 2 : 1;
+      sec.table.data.forEach((r, ri) => { if (!rowDone(sec, ri)) sets += per; });
+    } else if (sec.type === "generic") {
+      for (const it of sec.items) {
+        if (typeof it === "object" && it.done) continue;
+        const text = typeof it === "string" ? it : it.text;
+        const m = text.replace(/\*/g, "").match(/(\d+)\s*[×x]\s*\d/);
+        sets += m ? parseInt(m[1], 10) : 1;
+      }
+    } else if (sec.type === "checklist" && /^cooldown/i.test(sec.heading)) {
+      if (sec.items.some(it => !it.done)) cool = 4 * 60;
+    }
+  }
+  return sets * 180 + cool;
+}
+
+// The plan's own cut order ("Cut order if short on time…: carry, then squat set 3, …")
+function cutOrder() {
+  for (const sec of state.model.sections) {
+    const texts = (sec.items || []).map(it => typeof it === "string" ? it : it.text).concat(sec.trailing || []);
+    for (const t of texts) {
+      const m = t.replace(/\*/g, "").match(/cut order[^:]*:\s*(.+)$/i);
+      if (m) return m[1].trim();
+    }
+  }
+  return "";
+}
+
+// First thing still to do, starting from the furthest section with progress
+function nextUp() {
+  const secs = state.model.sections;
+  let from = 0;
+  secs.forEach((sec, si) => {
+    if (isPassiveSection(sec)) return;
+    const prog = sec.type === "block" && sec.table ? sec.table.data.some((r, ri) => rowDone(sec, ri))
+      : (sec.items || []).some(it => typeof it === "object" && it.done);
+    if (prog) from = si;
+  });
+  // scan forward from there, then wrap round to anything skipped earlier
+  const order = [];
+  for (let si = from; si < secs.length; si++) order.push(si);
+  for (let si = 0; si < from; si++) order.push(si);
+  for (const si of order) {
+    const sec = secs[si];
+    if (isPassiveSection(sec)) continue;
+    const name = sec.heading.split("(")[0].split(",")[0].trim();
+    if (sec.type === "block" && sec.table) {
+      const ri = sec.table.data.findIndex((r, i) => !rowDone(sec, i));
+      if (ri >= 0) {
+        const row = sec.table.data[ri], tgt = targetReps(sec.table, row);
+        return { si, html: `<b>${escapeHtml(name)}</b> · set ${escapeHtml(row[0])}${tgt ? " · " + tgt + (isPerSide(sec.table) ? "/side" : "") : ""}` };
+      }
+    } else if ((sec.items || []).some(it => !(typeof it === "object" && it.done))) {
+      return { si, html: `<b>${escapeHtml(name)}</b>` };
+    }
+  }
+  return null;
+}
+
+function updateDock() {
+  const dock = document.getElementById("dock");
+  if (!dock) return;
+  if (!state.model) { dock.classList.remove("show"); return; }
+  dock.classList.add("show");
+  const t = state.totalSeconds || 0;
+  document.getElementById("dockTotal").textContent = fmtClock(t);
+  const etaEl = document.getElementById("dockEta");
+  const est = estSeconds();
+  const proj = t + remainingSeconds();
+  const over = est && proj > est + 120;
+  etaEl.textContent = t > 0 ? `ends ~${Math.round(proj / 60)}m` + (est ? (over ? ` · +${Math.round((proj - est) / 60)}` : ` / ${Math.round(est / 60)}`) : "") : (est ? `est ${Math.round(est / 60)}m` : "");
+  etaEl.classList.toggle("over", !!over && t > 0);
+  const nx = nextUp();
+  const cut = over && t > 0 ? cutOrder() : "";
+  document.getElementById("dockNext").innerHTML =
+    `<div class="nx">${nx ? "Next: " + nx.html : "All sets logged ✓"}</div>` +
+    (cut ? `<div class="cut">Running long · cut: ${escapeHtml(cut)}</div>` : "");
+}
+
+function jumpToNext() {
+  const nx = state.model && nextUp();
+  if (!nx) return;
+  if (state.viewMode === "focus") {
+    state.focusIndex = nx.si; persist(); render(); window.scrollTo(0, 0);
+  } else {
+    const el = document.getElementById("sec-" + nx.si);
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
 }
 
 //---------------------------------------------------------
