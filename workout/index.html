@@ -292,6 +292,14 @@
     -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
   }
   .dock.show { display: flex; }
+  /* one clock for the whole app: play/pause + reset live here, progress strip = elapsed / Est. time */
+  .dock-bar { position: absolute; left: 0; right: 0; top: 0; height: 4px; background: #333; }
+  .dock-bar-fill { height: 100%; width: 0; background: #2d8757; transition: width 0.6s linear, background 0.3s; }
+  .dock-bar-fill.warn { background: #d4a017; }
+  .dock-bar-fill.over { background: #c25450; }
+  .dock-ctl { flex: none; display: flex; flex-direction: column; gap: 4px; }
+  .dock-btn { padding: 4px 9px; font-size: 0.95em; min-width: 0; background: #2d8757; color: #fff; border: 0; border-radius: 8px; }
+  .dock-btn.ghost { background: #3a3a3a; color: #ccc; }
   .dock-time { flex: none; display: flex; flex-direction: column; font-variant-numeric: tabular-nums; }
   .dock-time .dt { font-size: 1.35em; font-weight: 800; color: #fff; line-height: 1; }
   .dock-eta { font-size: 0.72em; color: #8fc9a6; margin-top: 3px; }
@@ -320,6 +328,11 @@
 </div>
 
 <div class="dock" id="dock" onclick="jumpToNext()">
+  <div class="dock-bar"><div class="dock-bar-fill" id="dockBar"></div></div>
+  <div class="dock-ctl">
+    <button class="dock-btn" id="totalBtn" onclick="event.stopPropagation(); toggleTotal()">▶</button>
+    <button class="dock-btn ghost" id="totalReset" onclick="event.stopPropagation(); resetTotal()">⟲</button>
+  </div>
   <div class="dock-time"><span class="dt" id="dockTotal">0:00</span><span class="dock-eta" id="dockEta"></span></div>
   <div class="dock-next" id="dockNext"></div>
 </div>
@@ -722,19 +735,8 @@ function renderSession(app) {
     <div class="summary-head" id="summaryHead" onclick="toggleSummary()"><span class="arrow">▾</span> Session summary</div>
     <div class="summary-body" id="summaryBody"><div class="meta meta-inner">${mdLinesToHtml(m.preamble)}</div></div>
     <div class="topbar">
-      <div class="ring-wrap" title="Total time vs estimated session length">
-        <svg class="est-ring" viewBox="0 0 100 100" aria-hidden="true">
-          <circle class="ring-track" cx="50" cy="50" r="44"/>
-          <circle class="ring-arc" id="estArc" cx="50" cy="50" r="44"/>
-        </svg>
-        <div class="ring-text">
-          <div class="total" id="totalDisplay">${fmtClock(state.totalSeconds || 0)}</div>
-          <div class="tsub" id="estSub"></div>
-        </div>
-      </div>
+      <div></div>
       <div class="topbar-btns">
-        <button class="mini primary" id="totalBtn" onclick="toggleTotal()">▶</button>
-        <button class="mini secondary" id="totalReset" onclick="resetTotal()">⟲</button>
         <button class="mini" id="viewToggle" onclick="toggleView()">${state.viewMode === 'focus' ? 'Overview' : 'Focus'}</button>
       </div>
     </div>
@@ -1234,6 +1236,7 @@ function resetTotal() {
   const el = document.getElementById("totalDisplay");
   if (el) el.textContent = fmtClock(0);
   updateRing();
+  updateDock();
   persist();
 }
 
@@ -1246,6 +1249,7 @@ function syncTimerUI() {
   const el = document.getElementById("totalDisplay");
   if (el) el.textContent = fmtClock(state.totalSeconds || 0);
   updateRing();
+  updateDock();
   updateTotalBtn();
 }
 
@@ -1264,17 +1268,14 @@ const RING_C = 2 * Math.PI * 44;   // circumference of the r=44 ring
 
 // Fill the ring with elapsed / estimated: green, amber from 90%, red once past the estimate.
 function updateRing() {
-  const arc = document.getElementById("estArc"), sub = document.getElementById("estSub");
-  if (!arc || !sub) return;
+  const bar = document.getElementById("dockBar");
+  if (!bar) return;
   const est = estSeconds(), t = state.totalSeconds || 0;
-  if (!est) { arc.style.opacity = 0; sub.textContent = "total"; return; }
+  if (!est) { bar.style.width = 0; return; }
   const frac = t / est;
-  arc.style.strokeDasharray = RING_C;
-  arc.style.strokeDashoffset = RING_C * (1 - Math.min(frac, 1));
-  arc.style.opacity = t > 0 ? 1 : 0;   // round linecap would draw a dot at 0
-  arc.classList.toggle("warn", frac >= 0.9 && frac <= 1);
-  arc.classList.toggle("over", frac > 1);
-  sub.textContent = frac > 1 ? "+" + Math.ceil((t - est) / 60) + "m over" : "of " + Math.round(est / 60) + "m";
+  bar.style.width = (Math.min(frac, 1) * 100) + "%";
+  bar.classList.toggle("warn", frac >= 0.9 && frac <= 1);
+  bar.classList.toggle("over", frac > 1);
 }
 
 function fmtClock(s) {
