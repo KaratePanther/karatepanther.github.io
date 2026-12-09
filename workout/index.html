@@ -651,15 +651,21 @@ function getColumnKinds(table) {
 // Reps-in-reserve chips: one tap per set. Writes the matching RPE into the table
 // (RPE scale: 7 = 3 left · 8 = 2 · 9 = 1 · 10 = none). Tap the selected chip again to clear.
 const RIR_CHIPS = [["3+", "7"], ["2–3", "7.5"], ["2", "8"], ["1–2", "8.5"], ["1", "9"], ["0–1", "9.5"], ["0", "10"]];
-function makeRirField(initial, onSet) {
+// Timed sets (carries, holds: Target like "45 s/side", "1 min") have no "reps left", so they get
+// effort chips that show the RPE itself, with a word for how it felt. Same RPE goes into the table.
+const RPE_CHIPS = [["6", "6", "easy"], ["7", "7", "steady"], ["7.5", "7.5", ""], ["8", "8", "hard"], ["8.5", "8.5", ""], ["9", "9", "very hard"], ["9.5", "9.5", ""], ["10", "10", "max"]];
+function isTimedTarget(t) { return /^\s*~?\d+(\.\d+)?\s*(s|sec|secs|seconds?|min|mins|minutes?)\b/i.test(String(t || "")); }
+function makeRirField(initial, onSet, timed) {
   const wrap = document.createElement("div");
   wrap.className = "rir-chips";
   const cur = initial != null && String(initial).trim() !== "" ? String(parseFloat(initial)) : "";
-  RIR_CHIPS.forEach(([lab, rpe]) => {
+  (timed ? RPE_CHIPS : RIR_CHIPS).forEach(([lab, rpe, word]) => {
     const b = document.createElement("button");
     b.type = "button";
     b.className = "rir-chip" + (cur === rpe ? " selected" : "");
-    b.innerHTML = `<span class="rir">${lab}</span><span class="rpe">${rpe}</span>`;
+    b.innerHTML = timed
+      ? `<span class="rir">${lab}</span><span class="rpe">${word || "&nbsp;"}</span>`
+      : `<span class="rir">${lab}</span><span class="rpe">${rpe}</span>`;
     b.onclick = (e) => {
       e.stopPropagation();
       const was = b.classList.contains("selected");
@@ -901,13 +907,14 @@ function renderBlock(card, sec, idx, focus) {
           };
           fld.appendChild(inp);
         } else if (kinds[ci] === "rpe") {
-          lab.textContent = "Reps left (RIR)";
+          const timed = targetIdx > 0 && isTimedTarget(row[targetIdx]);
+          lab.textContent = timed ? "Effort (RPE)" : "Reps left (RIR)";
           fld.appendChild(makeRirField(row[ci], (v) => {
             sec.table.data[ri][ci] = v;
             if (v) ensureTotalStarted();
             autosave();
             rc.classList.toggle("done", rowDone(sec, ri));
-          }));
+          }, timed));
         } else { // read-only planned value
           const pre = document.createElement("div");
           pre.className = "field-prefill planned";
