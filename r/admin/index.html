@@ -2,100 +2,170 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="robots" content="noindex, nofollow" />
-  <title>Plates admin</title>
-  <!-- Assign review plates (r/links.json) from the phone. Saves through the GitHub
-       contents API with a fine-grained token kept only in this browser's localStorage
-       (repo KaratePanther/karatepanther.github.io, Contents: read & write). -->
+  <title>AK Plates</title>
+  <!-- Plates app (PWA). Assign review plates (r/links.json) from the phone, find shops by
+       name or "near me" with their Google rating + review count (Places API New).
+       Keys live only in this browser's localStorage:
+         plates_token  GitHub fine-grained token, repo karatepanther.github.io, Contents RW
+         plates_gkey   Google Maps key, Places API (New) only, referrer antonko.com/*
+       Saves through the GitHub contents API; the site redeploys in ~1 min. -->
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="icon-180.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Plates" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="theme-color" content="#1d1b19" />
   <style>
-    :root { --b: #ddd; }
-    body { font: 16px/1.4 -apple-system, system-ui, sans-serif; margin: 0; padding: 14px; color: #222; background: #faf8f5; }
-    h1 { font-size: 20px; margin: 4px 0 12px; }
-    .plate { background: #fff; border: 1px solid var(--b); border-radius: 12px; padding: 10px 12px; margin-bottom: 8px; }
-    .plate.on { border-color: #2a7; }
+    :root { --b: #e2ddd6; --ink: #1d1b19; --acc: #b5651d; --ok: #2a7a4f; --bad: #c0392b; }
+    * { box-sizing: border-box; }
+    body { font: 16px/1.4 -apple-system, system-ui, sans-serif; margin: 0; color: var(--ink); background: #faf8f5;
+           padding: calc(env(safe-area-inset-top) + 8px) 14px calc(env(safe-area-inset-bottom) + 90px); }
+    h1 { font-size: 22px; margin: 6px 0 10px; display: flex; align-items: center; gap: 8px; }
+    h1 .star { color: #f2c14e; }
+    .tabs { display: flex; gap: 6px; margin-bottom: 10px; position: sticky; top: 0; background: #faf8f5; padding: 6px 0; z-index: 2; }
+    .tabs button { flex: 1; }
+    .tabs button.sel { background: var(--ink); color: #fff; }
+    section { display: none; } section.sel { display: block; }
+    .card { background: #fff; border: 1px solid var(--b); border-radius: 12px; padding: 10px 12px; margin-bottom: 8px; }
+    .card.on { border-color: var(--ok); }
     .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .grow { min-width: 0; flex: 1; }
     .id { font-weight: 700; font-family: ui-monospace, monospace; }
-    .who { color: #555; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .sub { color: #666; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .off { color: #aaa; }
-    button { font: inherit; padding: 8px 12px; border-radius: 9px; border: 1px solid #222; background: #222; color: #fff; }
-    button.ghost { background: #fff; color: #222; }
+    .meta { font-size: 14px; margin-top: 3px; }
+    .few { color: var(--bad); font-weight: 600; }
+    button, select { font: inherit; padding: 8px 12px; border-radius: 9px; border: 1px solid var(--ink); background: #fff; color: var(--ink); }
+    button.pri { background: var(--ink); color: #fff; }
     button:disabled { opacity: .5; }
-    input, textarea { font: inherit; width: 100%; box-sizing: border-box; padding: 9px; border: 1px solid var(--b); border-radius: 9px; margin: 4px 0 10px; }
+    input, select.full { font: inherit; width: 100%; padding: 10px; border: 1px solid var(--b); border-radius: 9px; margin: 4px 0 10px; background: #fff; }
     label { font-size: 13px; color: #666; }
-    #editor { position: fixed; inset: auto 0 0 0; background: #fff; border-top: 1px solid var(--b); padding: 14px;
-              box-shadow: 0 -6px 20px rgba(0,0,0,.08); display: none; }
+    .bar { display: flex; gap: 6px; margin-bottom: 10px; } .bar input, .bar select { margin: 0; }
+    #editor { position: fixed; left: 0; right: 0; bottom: 0; background: #fff; border-top: 1px solid var(--b); z-index: 5;
+              padding: 14px 14px calc(env(safe-area-inset-bottom) + 14px); box-shadow: 0 -8px 24px rgba(0,0,0,.1); display: none; }
     #editor.open { display: block; }
     .hint { font-size: 13px; color: #777; margin: -4px 0 10px; }
-    #status { font-size: 14px; margin: 8px 0; min-height: 1.4em; }
-    .ok { color: #2a7; } .err { color: #c22; }
-    a { color: #b5651d; }
-    details { margin-top: 18px; font-size: 14px; }
+    #status { font-size: 14px; min-height: 1.3em; margin: 0 0 6px; }
+    .ok { color: var(--ok); } .err { color: var(--bad); }
+    a { color: var(--acc); }
+    .empty { color: #888; text-align: center; padding: 20px 0; }
   </style>
 </head>
 <body>
-  <h1>Review plates</h1>
+  <h1><span class="star">★</span> Plates</h1>
   <div id="status"></div>
-  <div id="list"></div>
+  <div class="tabs">
+    <button data-tab="plates" class="sel">Plates</button>
+    <button data-tab="near">Near me</button>
+    <button data-tab="search">Search</button>
+    <button data-tab="setup">⚙︎</button>
+  </div>
 
-  <details id="setup">
-    <summary>Setup (GitHub token)</summary>
-    <p class="hint">Fine-grained token: repository <b>karatepanther.github.io</b> only, permission <b>Contents: Read and write</b>. Stored only in this browser.</p>
-    <input id="token" type="password" placeholder="github_pat_…" autocomplete="off" />
-    <button id="saveToken">Save token</button>
-  </details>
+  <section id="plates" class="sel"><div id="list"></div></section>
+
+  <section id="near">
+    <div class="bar">
+      <select id="ntype">
+        <option value="">All businesses</option>
+        <option value="food">Bars, cafés, food</option>
+        <option value="shops">Shops</option>
+        <option value="beauty">Beauty, hair</option>
+        <option value="stay">Hotels</option>
+      </select>
+      <select id="nrad"><option>300</option><option selected>700</option><option>1500</option></select>
+      <button class="pri" id="nearGo">Scan</button>
+    </div>
+    <p class="hint">Fewest reviews first: those are your best walk-ins.</p>
+    <div id="nearList"></div>
+  </section>
+
+  <section id="search">
+    <div class="bar"><input id="q" placeholder="Bar Italia Torri del Benaco" enterkeyhint="search" /><button class="pri" id="qGo">Find</button></div>
+    <div id="searchList"></div>
+  </section>
+
+  <section id="setup">
+    <div class="card">
+      <b>GitHub token</b> <span id="tState" class="sub"></span>
+      <p class="hint">Fine-grained token, repo <b>karatepanther.github.io</b> only, <b>Contents: Read and write</b>.</p>
+      <input id="token" type="password" placeholder="github_pat_…" autocomplete="off" />
+      <b>Google Maps key</b> <span id="gState" class="sub"></span>
+      <p class="hint">Places API (New) only, restricted to <b>antonko.com/*</b>, with a daily quota cap.</p>
+      <input id="gkey" type="password" placeholder="AIza…" autocomplete="off" />
+      <button class="pri" id="saveKeys">Save</button>
+      <p class="hint" style="margin-top:10px">Keys stay only on this phone. The home-screen app has its own storage, separate from Safari: enter them inside the app.</p>
+    </div>
+    <p class="hint">No key? Use the <a href="https://developers.google.com/maps/documentation/javascript/examples/places-placeid-finder" target="_blank">Place ID finder</a> and paste the ID in a plate.</p>
+  </section>
 
   <div id="editor">
-    <div class="row"><b>Plate <span id="eid"></span></b><button class="ghost" id="close">×</button></div>
+    <div class="row"><b>Assign plate</b><button id="close">×</button></div>
+    <label>Plate</label>
+    <select id="eid" class="full"></select>
     <label>Shop name</label>
     <input id="ename" placeholder="Bar Rossi, Verona" />
     <label>Google Place ID, or any review URL</label>
     <input id="etarget" placeholder="ChIJ… or https://…" autocapitalize="off" autocorrect="off" />
-    <p class="hint">Find the Place ID: <a href="https://developers.google.com/maps/documentation/javascript/examples/places-placeid-finder" target="_blank">Place ID finder</a> → search the shop → copy the ID.</p>
     <div class="row">
-      <button id="clear" class="ghost">Clear plate</button>
-      <button id="test" class="ghost">Test link</button>
-      <button id="save">Assign</button>
+      <button id="clear">Clear</button>
+      <button id="test">Test</button>
+      <button id="save" class="pri">Assign</button>
     </div>
   </div>
 
 <script>
 const REPO = 'KaratePanther/karatepanther.github.io';
-const PATH = 'r/links.json';
-const API = `https://api.github.com/repos/${REPO}/contents/${PATH}`;
+const API = `https://api.github.com/repos/${REPO}/contents/r/links.json`;
+const PLACES = 'https://places.googleapis.com/v1/places:';
+const FIELDS = 'places.id,places.displayName,places.shortFormattedAddress,places.rating,places.userRatingCount,places.googleMapsUri,places.location,places.businessStatus';
+const TYPES = {
+  food: ['restaurant', 'cafe', 'bar', 'bakery', 'ice_cream_shop', 'pizza_restaurant'],
+  shops: ['clothing_store', 'jewelry_store', 'gift_shop', 'shoe_store', 'book_store', 'florist', 'furniture_store', 'home_goods_store'],
+  beauty: ['beauty_salon', 'hair_care', 'spa', 'nail_salon', 'barber_shop'],
+  stay: ['lodging', 'hotel', 'bed_and_breakfast']
+};
 const $ = s => document.querySelector(s);
-let links = {}, sha = null, current = null;
+let links = {}, sha = null, here = null;
 
-const token = () => localStorage.getItem('plates_token') || '';
-function status(msg, cls) { const s = $('#status'); s.textContent = msg; s.className = cls || ''; }
+const tok = () => localStorage.getItem('plates_token') || '';
+const gkey = () => localStorage.getItem('plates_gkey') || '';
+function status(m, c) { $('#status').textContent = m; $('#status').className = c || ''; }
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const b64enc = s => btoa(unescape(encodeURIComponent(s)));
+const b64dec = s => decodeURIComponent(escape(atob(s.replace(/\n/g, ''))));
+const reviewUrl = id => 'https://search.google.com/local/writereview?placeid=' + id;
 
+/* ---------- tabs ---------- */
+function tab(name) {
+  document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('sel', b.dataset.tab === name));
+  document.querySelectorAll('section').forEach(s => s.classList.toggle('sel', s.id === name));
+}
+document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => tab(b.dataset.tab));
+
+/* ---------- plates table ---------- */
 function toTarget(v) {
   v = v.trim();
   if (!v) return '';
   if (/^https?:\/\//i.test(v)) return v;
-  if (/^[A-Za-z0-9_-]{20,}$/.test(v)) return 'https://search.google.com/local/writereview?placeid=' + v;
+  if (/^[A-Za-z0-9_-]{20,}$/.test(v)) return reviewUrl(v);
   return null;
 }
-function fromTarget(t) {
-  const m = /writereview\?placeid=([A-Za-z0-9_-]+)/.exec(t || '');
-  return m ? m[1] : (t || '');
-}
-const b64enc = s => btoa(unescape(encodeURIComponent(s)));
-const b64dec = s => decodeURIComponent(escape(atob(s.replace(/\n/g, ''))));
+const fromTarget = t => { const m = /writereview\?placeid=([A-Za-z0-9_-]+)/.exec(t || ''); return m ? m[1] : (t || ''); };
 
-async function load() {
-  status('Loading…');
+async function load(quiet) {
+  if (!quiet) status('Loading…');
   try {
-    if (token()) {
-      const r = await fetch(API + '?ref=main&t=' + Date.now(), { headers: { Authorization: 'Bearer ' + token(), Accept: 'application/vnd.github+json' }, cache: 'no-store' });
-      if (!r.ok) throw new Error('GitHub ' + r.status + (r.status === 401 ? ' (token wrong or expired)' : ''));
-      const j = await r.json();
-      sha = j.sha; links = JSON.parse(b64dec(j.content));
-      status('');
+    if (tok()) {
+      const r = await fetch(API + '?ref=main&t=' + Date.now(), { headers: { Authorization: 'Bearer ' + tok(), Accept: 'application/vnd.github+json' }, cache: 'no-store' });
+      if (!r.ok) throw new Error('GitHub ' + r.status + (r.status === 401 ? ': token wrong or expired (⚙︎)' : ''));
+      const j = await r.json(); sha = j.sha; links = JSON.parse(b64dec(j.content));
+      if (!quiet) status('');
     } else {
       links = await (await fetch('/r/links.json?t=' + Date.now(), { cache: 'no-store' })).json();
-      status('Read-only: add a token in Setup below to assign plates.', 'err');
-      $('#setup').open = true;
+      status('Read-only: add your GitHub token in ⚙︎ to assign plates.', 'err');
     }
     render();
   } catch (e) { status(e.message, 'err'); }
@@ -105,77 +175,155 @@ function render() {
   const ids = Object.keys(links);
   $('#list').innerHTML = ids.map(id => {
     const e = links[id], on = !!e.target;
-    return `<div class="plate ${on ? 'on' : ''}" data-id="${id}"><div class="row">
-      <div style="min-width:0"><span class="id">${id}</span>
-      <div class="who ${on ? '' : 'off'}">${on ? esc(e.name || '(no name)') : 'free'}${e.updated ? ' · ' + esc(e.updated) : ''}</div></div>
-      <button class="ghost">Edit</button></div></div>`;
+    return `<div class="card ${on ? 'on' : ''}" data-id="${id}"><div class="row">
+      <div class="grow"><span class="id">${id}</span>
+      <div class="sub ${on ? '' : 'off'}">${on ? esc(e.name || '(no name)') : 'free'}${e.updated ? ' · ' + esc(e.updated) : ''}</div></div>
+      <button>Edit</button></div></div>`;
   }).join('');
-  document.querySelectorAll('.plate').forEach(el => el.onclick = () => openEditor(el.dataset.id));
+  document.querySelectorAll('#list .card').forEach(el => el.onclick = () => openEditor(el.dataset.id));
+  const free = ids.filter(id => !links[id].target && id !== 'aks');
+  $('#eid').innerHTML = ids.map(id => `<option value="${id}">${id} — ${links[id].target ? esc(links[id].name || 'in use') : 'free'}</option>`).join('');
+  return free;
 }
-function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
 
-function openEditor(id) {
-  current = id; const e = links[id] || {};
-  $('#eid').textContent = id;
-  $('#ename').value = e.name || '';
-  $('#etarget').value = fromTarget(e.target);
+function openEditor(id, name, placeId) {
+  const free = Object.keys(links).filter(k => !links[k].target && k !== 'aks');
+  id = id || free[0] || Object.keys(links)[0];
+  const e = links[id] || {};
+  $('#eid').value = id;
+  $('#ename').value = name ?? e.name ?? '';
+  $('#etarget').value = placeId ?? fromTarget(e.target);
   $('#editor').classList.add('open');
 }
+$('#eid').onchange = () => { const e = links[$('#eid').value] || {}; if (!$('#ename').value) { $('#ename').value = e.name || ''; $('#etarget').value = fromTarget(e.target); } };
 $('#close').onclick = () => $('#editor').classList.remove('open');
-
-$('#test').onclick = () => {
-  const t = toTarget($('#etarget').value);
-  if (!t) return status('That is not a Place ID or a URL.', 'err');
-  window.open(t, '_blank');
-};
+$('#test').onclick = () => { const t = toTarget($('#etarget').value); t ? window.open(t, '_blank') : status('Not a Place ID or a URL.', 'err'); };
 
 async function commit(id, entry, msg) {
-  if (!token()) { status('Add a token in Setup first.', 'err'); $('#setup').open = true; return; }
+  if (!tok()) { status('Add your GitHub token in ⚙︎ first.', 'err'); tab('setup'); return; }
   $('#save').disabled = $('#clear').disabled = true;
   status('Saving…');
   try {
-    await load();                         // fresh sha + table, so two phones can't overwrite each other
+    await load(true);                        // fresh sha, so two devices can't overwrite each other
     links[id] = entry;
     const body = { message: msg, content: b64enc(JSON.stringify(links, null, 2) + '\n'), sha, branch: 'main' };
-    const r = await fetch(API, { method: 'PUT', headers: { Authorization: 'Bearer ' + token(), Accept: 'application/vnd.github+json' }, body: JSON.stringify(body) });
+    const r = await fetch(API, { method: 'PUT', headers: { Authorization: 'Bearer ' + tok(), Accept: 'application/vnd.github+json' }, body: JSON.stringify(body) });
     if (!r.ok) throw new Error('Save failed: GitHub ' + r.status);
     sha = (await r.json()).content.sha;
-    render(); $('#editor').classList.remove('open');
+    render(); $('#editor').classList.remove('open'); tab('plates');
     waitLive(id, entry.target);
   } catch (e) { status(e.message, 'err'); }
   $('#save').disabled = $('#clear').disabled = false;
 }
-
 async function waitLive(id, target) {
-  status(`Saved. Waiting for the site to update (~1 min)…`);
+  status('Saved. Site updating (~1 min)…');
   for (let i = 0; i < 40; i++) {
     await new Promise(r => setTimeout(r, 5000));
     try {
       const live = await (await fetch('/r/links.json?t=' + Date.now(), { cache: 'no-store' })).json();
-      if ((live[id] || {}).target === target) {
-        return status(`✓ Live: antonko.com/r/${id} → ${links[id].name || 'free'}`, 'ok');
-      }
+      if ((live[id] || {}).target === target) return status(`✓ Live: antonko.com/r/${id} → ${links[id].name || 'free'}`, 'ok');
     } catch (e) {}
   }
   status('Saved, but the site has not updated yet. Check again in a minute.', 'err');
 }
-
 const today = () => new Date().toLocaleDateString('it-IT');
 $('#save').onclick = () => {
-  const name = $('#ename').value.trim(), t = toTarget($('#etarget').value);
+  const id = $('#eid').value, name = $('#ename').value.trim(), t = toTarget($('#etarget').value);
   if (!name) return status('Add the shop name.', 'err');
   if (!t) return status('Paste a Place ID (ChIJ…) or a full https link.', 'err');
-  commit(current, { name, target: t, updated: today() }, `plate ${current} → ${name}`);
+  if (links[id] && links[id].target && links[id].target !== t && !confirm(`${id} is on ${links[id].name}. Replace?`)) return;
+  commit(id, { name, target: t, updated: today() }, `plate ${id} → ${name}`);
 };
 $('#clear').onclick = () => {
-  if (current === 'aks') return status('aks is your own plate; edit it instead of clearing.', 'err');
-  commit(current, { name: '', target: '', updated: today() }, `plate ${current} cleared`);
-};
-$('#saveToken').onclick = () => {
-  localStorage.setItem('plates_token', $('#token').value.trim());
-  $('#token').value = ''; $('#setup').open = false; load();
+  const id = $('#eid').value;
+  if (id === 'aks') return status('aks is your own plate: edit it, don\'t clear it.', 'err');
+  commit(id, { name: '', target: '', updated: today() }, `plate ${id} cleared`);
 };
 
+/* ---------- Google Places ---------- */
+async function places(kind, body) {
+  if (!gkey()) { status('Add your Google Maps key in ⚙︎ for search.', 'err'); tab('setup'); throw new Error('no key'); }
+  const r = await fetch(PLACES + kind, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': gkey(), 'X-Goog-FieldMask': FIELDS },
+    body: JSON.stringify(Object.assign({ languageCode: 'it', regionCode: 'IT' }, body))
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error('Google: ' + ((j.error && j.error.message) || r.status));
+  return (j.places || []).filter(p => p.businessStatus !== 'CLOSED_PERMANENTLY');
+}
+function locate() {
+  return new Promise((ok, no) => navigator.geolocation.getCurrentPosition(
+    p => ok(here = { latitude: p.coords.latitude, longitude: p.coords.longitude }),
+    e => no(new Error('Location: ' + e.message)), { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 }));
+}
+function dist(a, b) {
+  if (!a || !b) return null;
+  const R = 6371000, r = x => x * Math.PI / 180;
+  const dLat = r(b.latitude - a.latitude), dLon = r(b.longitude - a.longitude);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(r(a.latitude)) * Math.cos(r(b.latitude)) * Math.sin(dLon / 2) ** 2;
+  return Math.round(2 * R * Math.asin(Math.sqrt(h)));
+}
+function onPlate(id) { return Object.keys(links).find(k => fromTarget(links[k].target) === id); }
+function showPlaces(el, list) {
+  if (!list.length) { el.innerHTML = '<p class="empty">Nothing found.</p>'; return; }
+  el.innerHTML = list.map((p, i) => {
+    const n = p.userRatingCount || 0, d = dist(here, p.location), plate = onPlate(p.id);
+    return `<div class="card ${plate ? 'on' : ''}"><div class="row"><div class="grow">
+      <b>${esc(p.displayName && p.displayName.text)}</b>
+      <div class="sub">${esc(p.shortFormattedAddress || '')}</div>
+      <div class="meta">${p.rating ? '★ ' + p.rating.toFixed(1) : 'no rating'} · <span class="${n < 50 ? 'few' : ''}">${n} reviews</span>${d != null ? ' · ' + d + ' m' : ''}${plate ? ' · on <b>' + plate + '</b>' : ''}</div>
+      </div></div>
+      <div class="row" style="margin-top:8px"><a href="${esc(p.googleMapsUri)}" target="_blank">Maps</a>
+      <button class="pri" data-i="${i}">Assign</button></div></div>`;
+  }).join('');
+  el.querySelectorAll('button[data-i]').forEach(b => b.onclick = () => {
+    const p = list[+b.dataset.i];
+    openEditor(onPlate(p.id), p.displayName && p.displayName.text, p.id);
+  });
+}
+
+$('#nearGo').onclick = async () => {
+  const btn = $('#nearGo'); btn.disabled = true;
+  try {
+    status('Finding you…'); await locate();
+    status('Scanning…');
+    const body = { maxResultCount: 20, rankPreference: 'DISTANCE',
+      locationRestriction: { circle: { center: here, radius: +$('#nrad').value } } };
+    const t = TYPES[$('#ntype').value]; if (t) body.includedTypes = t;
+    const list = await places('searchNearby', body);
+    list.sort((a, b) => (a.userRatingCount || 0) - (b.userRatingCount || 0));
+    showPlaces($('#nearList'), list); status('');
+  } catch (e) { if (e.message !== 'no key') status(e.message, 'err'); }
+  btn.disabled = false;
+};
+async function doSearch() {
+  const q = $('#q').value.trim(); if (!q) return;
+  $('#q').blur(); status('Searching…');
+  try {
+    const body = { textQuery: q, pageSize: 10 };
+    if (here) body.locationBias = { circle: { center: here, radius: 20000 } };
+    showPlaces($('#searchList'), await places('searchText', body)); status('');
+  } catch (e) { if (e.message !== 'no key') status(e.message, 'err'); }
+}
+$('#qGo').onclick = doSearch;
+$('#q').onkeydown = e => { if (e.key === 'Enter') doSearch(); };
+
+/* ---------- setup ---------- */
+function keyStates() {
+  $('#tState').textContent = tok() ? '· saved' : '· missing';
+  $('#gState').textContent = gkey() ? '· saved' : '· missing';
+}
+$('#saveKeys').onclick = () => {
+  const t = $('#token').value.trim(), g = $('#gkey').value.trim();
+  if (t) localStorage.setItem('plates_token', t);
+  if (g) localStorage.setItem('plates_gkey', g);
+  $('#token').value = $('#gkey').value = '';
+  keyStates(); status('Saved.', 'ok'); tab('plates'); load();
+};
+
+keyStates();
+if (!tok()) tab('setup');
 load();
 </script>
 </body>
