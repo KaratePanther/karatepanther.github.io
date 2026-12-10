@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="robots" content="noindex, nofollow" />
   <title>AK Plates</title>
-  <!-- Plates app (PWA). Assign review plates (r/links.json) from the phone, find shops by
+  <!-- Plates app (PWA). Assign review plates from the phone, find shops by
        name or "near me" with their Google rating + review count (Places API New).
-       Keys live only in this browser's localStorage:
-         plates_token  GitHub fine-grained token, repo karatepanther.github.io, Contents RW
-         plates_gkey   Google Maps key, Places API (New) only, referrer antonko.com/*
-       Saves through the GitHub contents API; the site redeploys in ~1 min. -->
+       Plates live in Firestore (Firebase project antonko-plates, collection plates): public read,
+       write only for Anton's account (rules: r/_firebase/firestore.rules). Sign-in is email +
+       password once; Firebase keeps it (no token to renew). Changes are live on the next scan.
+       localStorage: plates_gkey  Google Maps key, Places API (New) only, referrer antonko.com/* -->
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="apple-touch-icon" href="icon-180.png" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -89,14 +89,21 @@
 
   <section id="setup">
     <div class="card">
-      <b>GitHub token</b> <span id="tState" class="sub"></span>
-      <p class="hint">Fine-grained token, repo <b>karatepanther.github.io</b> only, <b>Contents: Read and write</b>.</p>
-      <input id="token" type="password" placeholder="github_pat_…" autocomplete="off" />
+      <b>Account</b> <span id="tState" class="sub"></span>
+      <div id="signedOut">
+        <input id="email" type="email" placeholder="email" autocomplete="username" autocapitalize="off" />
+        <input id="pw" type="password" placeholder="password" autocomplete="current-password" />
+        <button class="pri" id="signIn">Sign in</button>
+        <p class="hint" style="margin-top:8px">Once per device: the app stays signed in.</p>
+      </div>
+      <div id="signedIn" style="display:none"><p class="hint" style="margin:6px 0 10px"><span id="who"></span> · <a href="#" id="signOut">sign out</a></p></div>
+    </div>
+    <div class="card">
       <b>Google Maps key</b> <span id="gState" class="sub"></span>
       <p class="hint">Places API (New) only, restricted to <b>antonko.com/*</b>, with a daily quota cap.</p>
       <input id="gkey" type="password" placeholder="AIza…" autocomplete="off" />
       <button class="pri" id="saveKeys">Save</button>
-      <p class="hint" style="margin-top:10px">Keys stay only on this phone. The home-screen app has its own storage, separate from Safari: enter them inside the app.</p>
+      <p class="hint" style="margin-top:10px">The key stays only on this phone. The home-screen app has its own storage, separate from Safari: sign in and enter the key inside the app.</p>
     </div>
     <p class="hint">No key? Use the <a href="https://developers.google.com/maps/documentation/javascript/examples/places-placeid-finder" target="_blank">Place ID finder</a> and paste the ID in a plate.</p>
   </section>
@@ -116,9 +123,16 @@
     </div>
   </div>
 
-<script>
-const REPO = 'KaratePanther/karatepanther.github.io';
-const API = `https://api.github.com/repos/${REPO}/contents/r/links.json`;
+<script type="module">
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/12.6.0/firebase-app.js';
+import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'https://www.gstatic.com/firebasejs/12.6.0/firebase-auth.js';
+import { getFirestore, collection, getDocs, doc, setDoc } from 'https://www.gstatic.com/firebasejs/12.6.0/firebase-firestore-lite.js';
+const fb = initializeApp({
+  apiKey: 'AIzaSyDWRH5lxjeXN42hR-59ArzmjF-hml9HmEA', authDomain: 'antonko-plates.firebaseapp.com',
+  projectId: 'antonko-plates', appId: '1:331234551403:web:407f11560a9cca1155332e'
+});
+const auth = getAuth(fb), db = getFirestore(fb);
+let user = null;
 const PLACES = 'https://places.googleapis.com/v1/places:';
 const FIELDS = 'places.id,places.displayName,places.shortFormattedAddress,places.rating,places.userRatingCount,places.googleMapsUri,places.location,places.businessStatus';
 const TYPES = {
@@ -128,14 +142,11 @@ const TYPES = {
   stay: ['lodging', 'hotel', 'bed_and_breakfast']
 };
 const $ = s => document.querySelector(s);
-let links = {}, sha = null, here = null;
+let links = {}, here = null;
 
-const tok = () => localStorage.getItem('plates_token') || '';
 const gkey = () => localStorage.getItem('plates_gkey') || '';
 function status(m, c) { $('#status').textContent = m; $('#status').className = c || ''; }
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const b64enc = s => btoa(unescape(encodeURIComponent(s)));
-const b64dec = s => decodeURIComponent(escape(atob(s.replace(/\n/g, ''))));
 const reviewUrl = id => 'https://search.google.com/local/writereview?placeid=' + id;
 
 /* ---------- tabs ---------- */
@@ -158,15 +169,11 @@ const fromTarget = t => { const m = /writereview\?placeid=([A-Za-z0-9_-]+)/.exec
 async function load(quiet) {
   if (!quiet) status('Loading…');
   try {
-    if (tok()) {
-      const r = await fetch(API + '?ref=main&t=' + Date.now(), { headers: { Authorization: 'Bearer ' + tok(), Accept: 'application/vnd.github+json' }, cache: 'no-store' });
-      if (!r.ok) throw new Error('GitHub ' + r.status + (r.status === 401 ? ': token wrong or expired (⚙︎)' : ''));
-      const j = await r.json(); sha = j.sha; links = JSON.parse(b64dec(j.content));
-      if (!quiet) status('');
-    } else {
-      links = await (await fetch('/r/links.json?t=' + Date.now(), { cache: 'no-store' })).json();
-      status('Read-only: add your GitHub token in ⚙︎ to assign plates.', 'err');
-    }
+    const snap = await getDocs(collection(db, 'plates'));
+    const all = {}; snap.forEach(d => all[d.id] = d.data());
+    const order = id => id === 'aks' ? -1 : parseInt(id.replace(/\D/g, ''), 10) || 999;
+    links = {}; Object.keys(all).sort((a, b) => order(a) - order(b)).forEach(id => links[id] = all[id]);
+    if (!quiet) user ? status('') : status('Read-only: sign in under ⚙︎ to assign plates.', 'err');
     render();
   } catch (e) { status(e.message, 'err'); }
 }
@@ -199,32 +206,17 @@ $('#eid').onchange = () => { const e = links[$('#eid').value] || {}; if (!$('#en
 $('#close').onclick = () => $('#editor').classList.remove('open');
 $('#test').onclick = () => { const t = toTarget($('#etarget').value); t ? window.open(t, '_blank') : status('Not a Place ID or a URL.', 'err'); };
 
-async function commit(id, entry, msg) {
-  if (!tok()) { status('Add your GitHub token in ⚙︎ first.', 'err'); tab('setup'); return; }
+async function commit(id, entry) {
+  if (!user) { status('Sign in under ⚙︎ first.', 'err'); tab('setup'); return; }
   $('#save').disabled = $('#clear').disabled = true;
   status('Saving…');
   try {
-    await load(true);                        // fresh sha, so two devices can't overwrite each other
+    await setDoc(doc(db, 'plates', id), entry);
     links[id] = entry;
-    const body = { message: msg, content: b64enc(JSON.stringify(links, null, 2) + '\n'), sha, branch: 'main' };
-    const r = await fetch(API, { method: 'PUT', headers: { Authorization: 'Bearer ' + tok(), Accept: 'application/vnd.github+json' }, body: JSON.stringify(body) });
-    if (!r.ok) throw new Error('Save failed: GitHub ' + r.status);
-    sha = (await r.json()).content.sha;
     render(); $('#editor').classList.remove('open'); tab('plates');
-    waitLive(id, entry.target);
-  } catch (e) { status(e.message, 'err'); }
+    status(entry.target ? `✓ Live: antonko.com/r/${id} → ${entry.name}` : `✓ ${id} is free`, 'ok');
+  } catch (e) { status('Save failed: ' + (e.code || e.message), 'err'); }
   $('#save').disabled = $('#clear').disabled = false;
-}
-async function waitLive(id, target) {
-  status('Saved. Site updating (~1 min)…');
-  for (let i = 0; i < 40; i++) {
-    await new Promise(r => setTimeout(r, 5000));
-    try {
-      const live = await (await fetch('/r/links.json?t=' + Date.now(), { cache: 'no-store' })).json();
-      if ((live[id] || {}).target === target) return status(`✓ Live: antonko.com/r/${id} → ${links[id].name || 'free'}`, 'ok');
-    } catch (e) {}
-  }
-  status('Saved, but the site has not updated yet. Check again in a minute.', 'err');
 }
 const today = () => new Date().toLocaleDateString('it-IT');
 $('#save').onclick = () => {
@@ -232,12 +224,12 @@ $('#save').onclick = () => {
   if (!name) return status('Add the shop name.', 'err');
   if (!t) return status('Paste a Place ID (ChIJ…) or a full https link.', 'err');
   if (links[id] && links[id].target && links[id].target !== t && !confirm(`${id} is on ${links[id].name}. Replace?`)) return;
-  commit(id, { name, target: t, updated: today() }, `plate ${id} → ${name}`);
+  commit(id, { name, target: t, updated: today() });
 };
 $('#clear').onclick = () => {
   const id = $('#eid').value;
   if (id === 'aks') return status('aks is your own plate: edit it, don\'t clear it.', 'err');
-  commit(id, { name: '', target: '', updated: today() }, `plate ${id} cleared`);
+  commit(id, { name: '', target: '', updated: today() });
 };
 
 /* ---------- Google Places ---------- */
@@ -311,20 +303,36 @@ $('#q').onkeydown = e => { if (e.key === 'Enter') doSearch(); };
 
 /* ---------- setup ---------- */
 function keyStates() {
-  $('#tState').textContent = tok() ? '· saved' : '· missing';
+  $('#tState').textContent = user ? '· signed in' : '· signed out';
   $('#gState').textContent = gkey() ? '· saved' : '· missing';
+  $('#signedOut').style.display = user ? 'none' : '';
+  $('#signedIn').style.display = user ? '' : 'none';
+  $('#who').textContent = user ? user.email : '';
 }
+$('#signIn').onclick = async () => {
+  const em = $('#email').value.trim(), pw = $('#pw').value;
+  if (!em || !pw) return status('Email and password.', 'err');
+  status('Signing in…');
+  try { await signInWithEmailAndPassword(auth, em, pw); $('#pw').value = ''; tab('plates'); }
+  catch (e) { status('Sign-in failed: ' + (e.code || e.message), 'err'); }
+};
+$('#signOut').onclick = e => { e.preventDefault(); signOut(auth); };
 $('#saveKeys').onclick = () => {
-  const t = $('#token').value.trim(), g = $('#gkey').value.trim();
-  if (t) localStorage.setItem('plates_token', t);
+  const g = $('#gkey').value.trim();
   if (g) localStorage.setItem('plates_gkey', g);
-  $('#token').value = $('#gkey').value = '';
-  keyStates(); status('Saved.', 'ok'); tab('plates'); load();
+  $('#gkey').value = '';
+  keyStates(); status('Saved.', 'ok'); tab('plates');
 };
 
 keyStates();
-if (!tok()) tab('setup');
-load();
+load();                                  // the list is public: show it before auth settles
+let first = true;
+onAuthStateChanged(auth, u => {
+  user = u; keyStates();
+  if (first && !u) tab('setup');
+  if (!first || u) status(u ? '' : 'Read-only: sign in under ⚙︎ to assign plates.', u ? '' : 'err');
+  first = false;
+});
 </script>
 </body>
 </html>

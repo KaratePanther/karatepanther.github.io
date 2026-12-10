@@ -1,0 +1,16 @@
+rules_version = '2';
+// AK Plates (project antonko-plates). Deployed via the firebaserules REST API (see r/_firebase/deploy-rules.sh).
+// Anyone may read a plate (the scan page needs it); only Anton's account may write.
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function isAnton() { return request.auth != null && request.auth.uid == 'ANTON_UID'; }
+    match /plates/{id} {
+      allow read: if true;
+      allow write: if isAnton()
+        && request.resource.data.keys().hasOnly(['name', 'target', 'updated'])
+        && request.resource.data.name is string && request.resource.data.name.size() < 120
+        && request.resource.data.target is string && request.resource.data.target.size() < 600
+        && (request.resource.data.target == '' || request.resource.data.target.matches('https://.*'));
+    }
+  }
+}

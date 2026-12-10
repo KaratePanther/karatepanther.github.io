@@ -7,8 +7,8 @@
   <meta name="referrer" content="no-referrer" />
   <title>Lascia una recensione</title>
   <!-- Reassignable review plate (Anton Ko Studio). Every plate folder (r/a1, r/aks…) holds
-       this same file: the plate id comes from the URL, the target from /r/links.json
-       (edited from /r/admin/). Counts the scan with one direct GA4 beacon, then sends the
+       this same file: the plate id comes from the URL, the target from Firestore
+       (project antonko-plates, collection plates, public read; edited from /r/admin/). Counts the scan with one direct GA4 beacon, then sends the
        visitor straight to the review form. No gating, no form, every scan goes to Google.
        Source: r/_plate.html — copy it into new plate folders, don't edit the copies. -->
   <script>
@@ -36,10 +36,12 @@
         document.documentElement.setAttribute('data-state', which);
       }
 
-      fetch('/r/links.json?t=' + Date.now(), { cache: 'no-store' })
-        .then(function (res) { return res.json(); })
-        .then(function (map) {
-          var e = map[id];
+      var DOC = 'https://firestore.googleapis.com/v1/projects/antonko-plates/databases/(default)/documents/plates/';
+      fetch(DOC + encodeURIComponent(id), { cache: 'no-store' })
+        .then(function (res) { return res.ok ? res.json() : {}; })
+        .then(function (doc) {
+          var f = doc.fields || {}, v = function (k) { return f[k] ? f[k].stringValue || '' : ''; };
+          var e = doc.fields ? { name: v('name'), target: v('target') } : null;
           if (e && e.target) {
             beacon(e);
             document.getElementById('golink').href = e.target;
