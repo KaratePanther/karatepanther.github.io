@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>Plates admin</title>
+  <!-- Assign review plates (r/links.json) from the phone. Saves through the GitHub
+       contents API with a fine-grained token kept only in this browser's localStorage
+       (repo KaratePanther/karatepanther.github.io, Contents: read & write). -->
+  <style>
+    :root { --b: #ddd; }
+    body { font: 16px/1.4 -apple-system, system-ui, sans-serif; margin: 0; padding: 14px; color: #222; background: #faf8f5; }
+    h1 { font-size: 20px; margin: 4px 0 12px; }
+    .plate { background: #fff; border: 1px solid var(--b); border-radius: 12px; padding: 10px 12px; margin-bottom: 8px; }
+    .plate.on { border-color: #2a7; }
+    .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .id { font-weight: 700; font-family: ui-monospace, monospace; }
+    .who { color: #555; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .off { color: #aaa; }
+    button { font: inherit; padding: 8px 12px; border-radius: 9px; border: 1px solid #222; background: #222; color: #fff; }
+    button.ghost { background: #fff; color: #222; }
+    button:disabled { opacity: .5; }
+    input, textarea { font: inherit; width: 100%; box-sizing: border-box; padding: 9px; border: 1px solid var(--b); border-radius: 9px; margin: 4px 0 10px; }
+    label { font-size: 13px; color: #666; }
+    #editor { position: fixed; inset: auto 0 0 0; background: #fff; border-top: 1px solid var(--b); padding: 14px;
+              box-shadow: 0 -6px 20px rgba(0,0,0,.08); display: none; }
+    #editor.open { display: block; }
+    .hint { font-size: 13px; color: #777; margin: -4px 0 10px; }
+    #status { font-size: 14px; margin: 8px 0; min-height: 1.4em; }
+    .ok { color: #2a7; } .err { color: #c22; }
+    a { color: #b5651d; }
+    details { margin-top: 18px; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <h1>Review plates</h1>
+  <div id="status"></div>
+  <div id="list"></div>
+
+  <details id="setup">
+    <summary>Setup (GitHub token)</summary>
+    <p class="hint">Fine-grained token: repository <b>karatepanther.github.io</b> only, permission <b>Contents: Read and write</b>. Stored only in this browser.</p>
+    <input id="token" type="password" placeholder="github_pat_…" autocomplete="off" />
+    <button id="saveToken">Save token</button>
+  </details>
+
+  <div id="editor">
+    <div class="row"><b>Plate <span id="eid"></span></b><button class="ghost" id="close">×</button></div>
+    <label>Shop name</label>
+    <input id="ename" placeholder="Bar Rossi, Verona" />
+    <label>Google Place ID, or any review URL</label>
+    <input id="etarget" placeholder="ChIJ… or https://…" autocapitalize="off" autocorrect="off" />
+    <p class="hint">Find the Place ID: <a href="https://developers.google.com/maps/documentation/javascript/examples/places-placeid-finder" target="_blank">Place ID finder</a> → search the shop → copy the ID.</p>
+    <div class="row">
+      <button id="clear" class="ghost">Clear plate</button>
+      <button id="test" class="ghost">Test link</button>
+      <button id="save">Assign</button>
+    </div>
+  </div>
+
+<script>
+const REPO = 'KaratePanther/karatepanther.github.io';
+const PATH = 'r/links.json';
+const API = `https://api.github.com/repos/${REPO}/contents/${PATH}`;
+const $ = s => document.querySelector(s);
+let links = {}, sha = null, current = null;
+
+const token = () => localStorage.getItem('plates_token') || '';
+function status(msg, cls) { const s = $('#status'); s.textContent = msg; s.className = cls || ''; }
+
+function toTarget(v) {
+  v = v.trim();
+  if (!v) return '';
+  if (/^https?:\/\//i.test(v)) return v;
+  if (/^[A-Za-z0-9_-]{20,}$/.test(v)) return 'https://search.google.com/local/writereview?placeid=' + v;
+  return null;
+}
+function fromTarget(t) {
+  const m = /writereview\?placeid=([A-Za-z0-9_-]+)/.exec(t || '');
+  return m ? m[1] : (t || '');
+}
+const b64enc = s => btoa(unescape(encodeURIComponent(s)));
+const b64dec = s => decodeURIComponent(escape(atob(s.replace(/\n/g, ''))));
+
+async function load() {
+  status('Loading…');
+  try {
+    if (token()) {
+      const r = await fetch(API + '?ref=main&t=' + Date.now(), { headers: { Authorization: 'Bearer ' + token(), Accept: 'application/vnd.github+json' }, cache: 'no-store' });
+      if (!r.ok) throw new Error('GitHub ' + r.status + (r.status === 401 ? ' (token wrong or expired)' : ''));
+      const j = await r.json();
+      sha = j.sha; links = JSON.parse(b64dec(j.content));
+      status('');
+    } else {
+      links = await (await fetch('/r/links.json?t=' + Date.now(), { cache: 'no-store' })).json();
+      status('Read-only: add a token in Setup below to assign plates.', 'err');
+      $('#setup').open = true;
+    }
+    render();
+  } catch (e) { status(e.message, 'err'); }
+}
+
+function render() {
+  const ids = Object.keys(links);
+  $('#list').innerHTML = ids.map(id => {
+    const e = links[id], on = !!e.target;
+    return `<div class="plate ${on ? 'on' : ''}" data-id="${id}"><div class="row">
+      <div style="min-width:0"><span class="id">${id}</span>
+      <div class="who ${on ? '' : 'off'}">${on ? esc(e.name || '(no name)') : 'free'}${e.updated ? ' · ' + esc(e.updated) : ''}</div></div>
+      <button class="ghost">Edit</button></div></div>`;
+  }).join('');
+  document.querySelectorAll('.plate').forEach(el => el.onclick = () => openEditor(el.dataset.id));
+}
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+
+function openEditor(id) {
+  current = id; const e = links[id] || {};
+  $('#eid').textContent = id;
+  $('#ename').value = e.name || '';
+  $('#etarget').value = fromTarget(e.target);
+  $('#editor').classList.add('open');
+}
+$('#close').onclick = () => $('#editor').classList.remove('open');
+
+$('#test').onclick = () => {
+  const t = toTarget($('#etarget').value);
+  if (!t) return status('That is not a Place ID or a URL.', 'err');
+  window.open(t, '_blank');
+};
+
+async function commit(id, entry, msg) {
+  if (!token()) { status('Add a token in Setup first.', 'err'); $('#setup').open = true; return; }
+  $('#save').disabled = $('#clear').disabled = true;
+  status('Saving…');
+  try {
+    await load();                         // fresh sha + table, so two phones can't overwrite each other
+    links[id] = entry;
+    const body = { message: msg, content: b64enc(JSON.stringify(links, null, 2) + '\n'), sha, branch: 'main' };
+    const r = await fetch(API, { method: 'PUT', headers: { Authorization: 'Bearer ' + token(), Accept: 'application/vnd.github+json' }, body: JSON.stringify(body) });
+    if (!r.ok) throw new Error('Save failed: GitHub ' + r.status);
+    sha = (await r.json()).content.sha;
+    render(); $('#editor').classList.remove('open');
+    waitLive(id, entry.target);
+  } catch (e) { status(e.message, 'err'); }
+  $('#save').disabled = $('#clear').disabled = false;
+}
+
+async function waitLive(id, target) {
+  status(`Saved. Waiting for the site to update (~1 min)…`);
+  for (let i = 0; i < 40; i++) {
+    await new Promise(r => setTimeout(r, 5000));
+    try {
+      const live = await (await fetch('/r/links.json?t=' + Date.now(), { cache: 'no-store' })).json();
+      if ((live[id] || {}).target === target) {
+        return status(`✓ Live: antonko.com/r/${id} → ${links[id].name || 'free'}`, 'ok');
+      }
+    } catch (e) {}
+  }
+  status('Saved, but the site has not updated yet. Check again in a minute.', 'err');
+}
+
+const today = () => new Date().toLocaleDateString('it-IT');
+$('#save').onclick = () => {
+  const name = $('#ename').value.trim(), t = toTarget($('#etarget').value);
+  if (!name) return status('Add the shop name.', 'err');
+  if (!t) return status('Paste a Place ID (ChIJ…) or a full https link.', 'err');
+  commit(current, { name, target: t, updated: today() }, `plate ${current} → ${name}`);
+};
+$('#clear').onclick = () => {
+  if (current === 'aks') return status('aks is your own plate; edit it instead of clearing.', 'err');
+  commit(current, { name: '', target: '', updated: today() }, `plate ${current} cleared`);
+};
+$('#saveToken').onclick = () => {
+  localStorage.setItem('plates_token', $('#token').value.trim());
+  $('#token').value = ''; $('#setup').open = false; load();
+};
+
+load();
+</script>
+</body>
+</html>

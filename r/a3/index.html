@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="referrer" content="no-referrer" />
+  <title>Lascia una recensione</title>
+  <!-- Reassignable review plate (Anton Ko Studio). Every plate folder (r/a1, r/aks…) holds
+       this same file: the plate id comes from the URL, the target from /r/links.json
+       (edited from /r/admin/). Counts the scan with one direct GA4 beacon, then sends the
+       visitor straight to the review form. No gating, no form, every scan goes to Google.
+       Source: r/_plate.html — copy it into new plate folders, don't edit the copies. -->
+  <script>
+    (function () {
+      var id = (location.pathname.split('/').filter(Boolean)[1] || '').toLowerCase();
+
+      function beacon(e) {
+        try {
+          var now = Date.now(), r = Math.floor(Math.random() * 2147483647);
+          var q = 'v=2&tid=G-LN5WKNMNR1&cid=' + r + '.' + Math.floor(now / 1000) +
+            '&sid=' + Math.floor(now / 1000) + '&sct=1&seg=1&_s=1&_ss=1&_fv=1&_nsi=1' +
+            '&ul=' + encodeURIComponent(navigator.language || '') +
+            '&dl=' + encodeURIComponent(location.href) + '&dt=' + encodeURIComponent(document.title);
+          var body = 'en=page_view\nen=qr_scan&ep.qr_id=' + encodeURIComponent(id) +
+            '&ep.shop=' + encodeURIComponent(e ? (e.name || '') : '(unassigned)') +
+            '&ep.business=aks-plate';
+          var u = 'https://region1.google-analytics.com/g/collect?' + q;
+          if (!(navigator.sendBeacon && navigator.sendBeacon(u, body))) {
+            fetch(u, { method: 'POST', body: body, keepalive: true, mode: 'no-cors' });
+          }
+        } catch (err) {}
+      }
+
+      function show(which) {
+        document.documentElement.setAttribute('data-state', which);
+      }
+
+      fetch('/r/links.json?t=' + Date.now(), { cache: 'no-store' })
+        .then(function (res) { return res.json(); })
+        .then(function (map) {
+          var e = map[id];
+          if (e && e.target) {
+            beacon(e);
+            document.getElementById('golink').href = e.target;
+            if (e.name) document.getElementById('shop').textContent = e.name;
+            show('go');
+            setTimeout(function () { location.replace(e.target); }, 150);
+          } else {
+            beacon(null);
+            show('idle');
+          }
+        })
+        .catch(function () { show('idle'); });
+    })();
+  </script>
+  <style>
+    html { background: #faf8f5; }
+    body { font: 17px/1.45 -apple-system, system-ui, sans-serif; display: grid; place-items: center;
+           min-height: 92vh; margin: 0; padding: 0 20px; color: #222; text-align: center; }
+    .card { max-width: 360px; }
+    .go, .idle { display: none; }
+    html[data-state="go"] .go, html[data-state="idle"] .idle { display: block; }
+    html:not([data-state]) .wait { display: block; }
+    .wait { display: none; color: #888; }
+    a { color: #b5651d; }
+    .brand { font-weight: 700; letter-spacing: .02em; font-size: 20px; margin: 0 0 4px; }
+    .muted { color: #777; font-size: 15px; }
+    .btn { display: inline-block; margin-top: 14px; padding: 11px 20px; border-radius: 999px;
+           background: #222; color: #fff; text-decoration: none; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <p class="wait">…</p>
+    <div class="go">
+      <p>Apro Google per la recensione<span id="shop-wrap"> di <b id="shop"></b></span>…</p>
+      <p><a id="golink" href="#">Tocca qui se non si apre</a></p>
+    </div>
+    <div class="idle">
+      <p class="brand">Anton Ko Studio</p>
+      <p>Questa targa recensioni non è ancora attiva.</p>
+      <p class="muted">Targhe QR/NFC per raccogliere recensioni Google, siti, automazioni e servizi IT/AI per attività locali.</p>
+      <a class="btn" href="/contact.html">Contattami</a>
+      <p class="muted"><a href="/">antonko.com</a></p>
+    </div>
+  </div>
+</body>
+</html>
