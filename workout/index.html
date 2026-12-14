@@ -267,6 +267,7 @@
   }
   .round-btns { display: flex; gap: 6px; }
   .round-card.done { border-left-color: #2d8757; opacity: 0.72; }
+  .round-card.done .done-btn { display: none; }
   .round-card.done .round-label span::after { content: " ✓"; color: #2d8757; }
   .ghost-last { color: #777; font-size: 0.85em; margin-left: 6px; }
 
@@ -346,6 +347,7 @@
 const VAULT_NAME = "My Idea Garden";
 const SESSION_PATH_PREFIX = "AI-Workspace/health/workouts/sessions/";
 const LOCALSTORAGE_KEY = "workoutapp.v1.state";
+const PREV_KEY = "workoutapp.v1.prevUnsent";   // unsent session pushed aside by loading a new one
 
 //---------------------------------------------------------
 // State
@@ -465,7 +467,13 @@ function parseFeedbackSection(heading, lines) {
   for (const ln of lines) {
     // Match: - **Label**: value
     const m = ln.match(/^-\s*\*\*([^*]+)\*\*\s*:\s*(.*)$/);
-    if (m) fields.push({ label: m[1].trim(), value: m[2].trim() });
+    if (m) { fields.push({ label: m[1].trim(), value: m[2].trim() }); continue; }
+    // continuation line of a multi-line answer → belongs to the field above
+    const t = ln.trim();
+    if (t && t !== "---" && !t.startsWith("<!--") && fields.length) {
+      const f = fields[fields.length - 1];
+      f.value = f.value ? f.value + "\n" + t : t;
+    }
   }
   // a dedicated place for questions, so they don't get buried in exercise notes
   if (!fields.some(f => /question/i.test(f.label))) fields.push({ label: "Questions for Claude", value: "" });
@@ -591,7 +599,8 @@ function serializeSection(sec, out) {
     }
   } else if (sec.type === "feedback") {
     for (const f of sec.fields) {
-      const v = (f.value || "").trim();
+      // multi-line answers: extra lines indented under the field so they parse back in
+      const v = (f.value || "").split("\n").map(l => l.trim()).filter(Boolean).join("\n  ");
       out.push(v ? `- **${f.label}**: ${v}` : `- **${f.label}**:`);
     }
   } else { // next or generic
@@ -727,6 +736,7 @@ function renderWelcome(app) {
     <input type="file" id="filePicker" accept=".md,text/markdown,text/plain" style="display:none" onchange="loadFromFile(event)">
     <p class="hint">Loaded content is auto-saved to this browser. If you close the tab mid-workout, your inputs are restored.</p>
     ${hasAutosave() ? `<div class="btn-row"><button class="ghost" onclick="restoreAutosave()">Restore last session</button></div>` : ""}
+    ${prevUnsentName() ? `<div class="btn-row"><button class="ghost" onclick="restorePrevUnsent()">Restore unsent session (${escapeHtml(prevUnsentName())})</button></div>` : ""}
   `;
   app.appendChild(div);
 }
@@ -868,8 +878,9 @@ function renderBlock(card, sec, idx, focus) {
       label.innerHTML = `<span>Set ${escapeHtml(roundName)}</span>`;
       const btns = document.createElement("div");
       btns.className = "round-btns";
-      if (!rowDone(sec, ri)) {
-        // one tap: log the target reps into every empty Actual field, then start the rest
+      {
+        // one tap: log the target reps into every empty Actual field, then start the rest.
+        // Always rendered; CSS hides it while the row is done, so clearing a set brings it back.
         const doneBtn = document.createElement("button");
         doneBtn.className = "done-btn";
         doneBtn.textContent = "✓ Done";
@@ -1099,6 +1110,11 @@ function loadSession(md, filename) {
     state.focusIndex = 0;
     state.summaryOpen = false;
     state.dirty = false;       // fresh load, nothing entered yet
+    // keep an unsent session as a backup before the new one overwrites the autosave slot
+    try {
+      const old = JSON.parse(localStorage.getItem(LOCALSTORAGE_KEY) || "null");
+      if (old && old.model && old.dirty) localStorage.setItem(PREV_KEY, JSON.stringify(old));
+    } catch (e) { console.warn("backup failed", e); }
     persist();
     requestWakeLock();
     render();
@@ -1110,7 +1126,7 @@ function loadSession(md, filename) {
 
 function resetSession() {
   const msg = state.dirty
-    ? "You have edits that haven't been sent to Obsidian. Load a different session anyway?\n\n(Your current inputs stay autosaved and can be restored — until you load AND edit a new session.)"
+    ? "You have edits that haven't been sent to Obsidian. Load a different session anyway?\n\n(Your current inputs are kept as a backup: 'Restore unsent session' on the start screen.)"
     : "Load a different session? Inputs are autosaved and can be restored.";
   if (!confirm(msg)) return;
   stopTotal();
@@ -1142,6 +1158,29 @@ function hasAutosave() {
   } catch { return false; }
 }
 
+function prevUnsentName() {
+  try {
+    const p = JSON.parse(localStorage.getItem(PREV_KEY) || "null");
+    return p && p.model ? (p.filename || "unnamed") : "";
+  } catch { return ""; }
+}
+
+// Swap the backed-up unsent session back in; the current one becomes the backup if it's unsent.
+function restorePrevUnsent() {
+  try {
+    const p = JSON.parse(localStorage.getItem(PREV_KEY) || "null");
+    if (!p || !p.model) { toast("No unsent backup", true); return; }
+    const cur = JSON.parse(localStorage.getItem(LOCALSTORAGE_KEY) || "null");
+    if (cur && cur.model && cur.dirty) localStorage.setItem(PREV_KEY, JSON.stringify(cur));
+    else localStorage.removeItem(PREV_KEY);
+    stopTotal();
+    state = p;
+    persist();
+    render();
+    toast("Restored " + (p.filename || "session"));
+  } catch (e) { toast("Restore failed: " + e.message, true); }
+}
+
 function restoreAutosave() {
   try {
     const s = localStorage.getItem(LOCALSTORAGE_KEY);
@@ -1158,8 +1197,12 @@ function fillDerivedFeedback() {
   for (const sec of state.model.sections) {
     if (sec.type !== "feedback") continue;
     for (const f of sec.fields) {
-      if (/total time/i.test(f.label) && !String(f.value || "").trim() && (state.totalSeconds || 0) > 0) {
+      if (!/total time/i.test(f.label) || (state.totalSeconds || 0) <= 0) continue;
+      const cur = String(f.value || "").trim();
+      // fill when blank, refresh when it still holds the app's own earlier value (a mid-workout copy)
+      if (!cur || cur === f.autoValue) {
         f.value = fmtClock(state.totalSeconds);
+        f.autoValue = f.value;
       }
     }
   }
@@ -1425,7 +1468,7 @@ function updateWakeStatus() {
 //---------------------------------------------------------
 // Rest timer
 //---------------------------------------------------------
-let timerState = { running: false, endsAt: 0, duration: 0, tick: null, lastLeft: null };
+let timerState = { running: false, endsAt: 0, duration: 0, tick: null, lastLeft: null, goClear: null };
 
 function toggleTimerMenu() {
   if (timerState.running) {
@@ -1457,6 +1500,7 @@ document.getElementById("timerPresets").addEventListener("click", (e) => {
 
 function startTimer(secs) {
   if (timerState.tick) clearInterval(timerState.tick);   // never stack intervals
+  if (timerState.goClear) { clearTimeout(timerState.goClear); timerState.goClear = null; }   // a pending GO-cleanup must not blank this countdown
   unlockAudio();   // started from a tap → unlock/resume the shared AudioContext so the end beep fires reliably on iOS
   timerState.running = true;
   timerState.duration = secs;
@@ -1495,7 +1539,10 @@ function updateTimer() {
     document.getElementById("timerDisplay").textContent = "GO";
     beep(1320, 0.6, 0.5);   // longer, higher final beep
     if (navigator.vibrate) navigator.vibrate([200, 100, 200, 100, 400]);
-    setTimeout(() => {
+    if (timerState.goClear) clearTimeout(timerState.goClear);
+    timerState.goClear = setTimeout(() => {
+      timerState.goClear = null;
+      if (timerState.running) return;   // a new rest started in the meantime
       document.getElementById("timerFab").classList.remove("done");
       document.getElementById("timerDisplay").textContent = "—";
     }, 4000);
@@ -1637,11 +1684,13 @@ function repCols(tbl, kinds) {
   return tbl.headers.map((h, i) => i).filter(i => i > 0 && kinds[i] === "text" && !/load|notes?/i.test(tbl.headers[i]));
 }
 
-// A set counts as done once any reps or RPE are in
+// A set counts as done once EVERY rep column is filled (L and R on per-side sets).
+// RPE alone never completes a set; it only counts when the table has no rep column at all.
 function rowDone(sec, ri) {
   const t = sec.table, k = getColumnKinds(t), row = t.data[ri];
-  return repCols(t, k).concat(k.map((x, i) => x === "rpe" ? i : -1).filter(i => i > 0))
-    .some(i => (row[i] || "").trim() !== "");
+  const reps = repCols(t, k);
+  const cols = reps.length ? reps : k.map((x, i) => x === "rpe" ? i : -1).filter(i => i > 0);
+  return cols.length > 0 && cols.every(i => (row[i] || "").trim() !== "");
 }
 
 // Leading number of the Target cell: "9, RPE ≤8" → "9", "10 reps" → "10"
