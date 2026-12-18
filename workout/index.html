@@ -286,6 +286,12 @@
     padding: 6px 12px; min-height: 36px; font-size: 0.9em;
   }
   .skip-block-btn { display: block; margin: 8px 0; }
+  .plan-hint { color: #c98a1b; font-size: 0.8em; margin-top: 2px; }
+  .plan-hint:empty { display: none; }
+  .apply-btn {
+    margin-top: 6px; background: #2a5d8a; color: #fff; border: none; border-radius: 4px;
+    padding: 6px 10px; min-height: 36px; font-size: 0.85em;
+  }
   .round-card.done .round-label span::after { content: " ✓"; color: #2d8757; }
   .ghost-last { color: #777; font-size: 0.85em; margin-left: 6px; }
 
@@ -515,6 +521,7 @@ function parseBlockSection(heading, lines) {
         i++;
       }
       table = parseTable(tableLines);
+      if (table) initLoadPlan(table);
       mode = "coaching";
       continue;
     }
@@ -643,7 +650,13 @@ function serializeSection(sec, out) {
 
 function serializeTable(tbl) {
   const esc = (c) => String(c || "").replace(/\|/g, "\\|");
-  tbl = { headers: tbl.headers.map(esc), data: tbl.data.map(r => r.map(esc)) };
+  const lc = loadCols(tbl);
+  const data = tbl.data.map((r, ri) => r.map((c, ci) => {
+    if (!lc.includes(ci)) return c;
+    const plan = planLoad(tbl, ri, ci);
+    return plan && (c || "").trim() && (c || "").trim() !== plan ? `${(c || "").trim()} (plan ${plan})` : c;
+  }));
+  tbl = { headers: tbl.headers.map(esc), data: data.map(r => r.map(esc)) };
   // Compute column widths
   const widths = tbl.headers.map((h, i) => {
     let w = h.length;
@@ -663,6 +676,28 @@ function serializeTable(tbl) {
 //---------------------------------------------------------
 // Per-column behaviour: "ro" (planned, read-only) | "text" (actual) | "rpe" (slider)
 //---------------------------------------------------------
+//---------------------------------------------------------
+// Planned load: editing Load keeps the plan. Exported as "13 kg/h (plan 18 kg/h)",
+// parsed back into value + plan, so the plan survives any number of round-trips.
+//---------------------------------------------------------
+function loadCols(tbl) { return tbl.headers.map((h, i) => i > 0 && /load/i.test(h) && !/plan|target|prescrib/i.test(h) ? i : -1).filter(i => i > 0); }
+function initLoadPlan(tbl) {
+  const lc = loadCols(tbl);
+  tbl.loadPlan = tbl.data.map(row => {
+    const o = {};
+    for (const ci of lc) {
+      const m = (row[ci] || "").match(/^(.*?)\s*\(plan\s+(.+?)\)\s*$/i);
+      if (m) { row[ci] = m[1].trim(); o[ci] = m[2].trim(); }
+      else o[ci] = (row[ci] || "").trim();
+    }
+    return o;
+  });
+}
+function planLoad(tbl, ri, ci) {
+  if (!tbl.loadPlan) initLoadPlan(tbl);   // autosaves from before v13
+  return ((tbl.loadPlan[ri] || {})[ci] || "").trim();
+}
+
 function getColumnKinds(table) {
   return table.headers.map((hdr, c) => {
     const h = (hdr || "").toLowerCase().trim();
@@ -968,13 +1003,49 @@ function renderBlock(card, sec, idx, focus) {
           inp.type = "text";
           inp.value = row[ci] || "";
           inp.placeholder = inferPlaceholder(sec.table.headers[ci]);
+          const isLoad = loadCols(sec.table).includes(ci);
+          let refreshLoad = () => {};
           inp.oninput = () => {
             sec.table.data[ri][ci] = inp.value;
+            if (isLoad) { sec._undoApply = null; refreshLoad(); }
             ensureTotalStarted();   // first entry starts the total clock; NO auto rest timer
             autosave();
             rc.classList.toggle("done", rowDone(sec, ri));
           };
           fld.appendChild(inp);
+          if (isLoad) {
+            const hint = document.createElement("div");
+            hint.className = "plan-hint";
+            const ab = document.createElement("button");
+            ab.className = "apply-btn";
+            fld.appendChild(hint);
+            fld.appendChild(ab);
+            const laterRows = () => sec.table.data.map((r, j) => j).filter(j => j > ri && !rowDone(sec, j));
+            refreshLoad = () => {
+              const v = (sec.table.data[ri][ci] || "").trim(), plan = planLoad(sec.table, ri, ci);
+              hint.textContent = plan && v !== plan ? `plan ${plan}` : "";
+              const undo = sec._undoApply && sec._undoApply.ri === ri && sec._undoApply.ci === ci;
+              const later = laterRows().filter(j => (sec.table.data[j][ci] || "").trim() !== v);
+              if (undo) { ab.textContent = "↶ Undo"; ab.style.display = ""; }
+              else if (v && later.length) { ab.textContent = `↓ Use ${v} for the remaining ${later.length} set${later.length > 1 ? "s" : ""}`; ab.style.display = ""; }
+              else ab.style.display = "none";
+            };
+            ab.onclick = (e) => {
+              e.stopPropagation();
+              if (sec._undoApply && sec._undoApply.ri === ri && sec._undoApply.ci === ci) {
+                for (const [j, old] of sec._undoApply.prev) sec.table.data[j][ci] = old;
+                sec._undoApply = null;
+              } else {
+                const v = (sec.table.data[ri][ci] || "").trim();
+                const prev = laterRows().map(j => [j, sec.table.data[j][ci]]);
+                for (const [j] of prev) sec.table.data[j][ci] = v;
+                sec._undoApply = { ri, ci, prev };
+              }
+              autosave();
+              rerenderKeepScroll();
+            };
+            refreshLoad();
+          }
         } else if (kinds[ci] === "rpe") {
           const timed = targetIdx > 0 && isTimedTarget(row[targetIdx]);
           lab.textContent = timed ? "Effort (RPE)" : "Reps left (RIR)";
