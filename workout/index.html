@@ -242,6 +242,7 @@
   .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; margin-right: 6px; }
   .dot.on { background: #2d8757; }
   .dot.off { background: #777; }
+  .dot.wait { background: #c98a1b; }
 
   /* focus-mode nav */
   .focus-nav { display: flex; align-items: center; gap: 8px; margin: 10px 0; }
@@ -266,6 +267,10 @@
     padding: 4px 12px; font-size: 0.85em; min-height: 32px; font-weight: 600;
   }
   .round-btns { display: flex; gap: 6px; }
+  .emom-btn {
+    display: block; width: 100%; margin: 8px 0; min-height: 44px; border: none; border-radius: 6px;
+    background: #2a5d8a; color: #fff; font-size: 1em; font-weight: 600;
+  }
   .round-card.done { border-left-color: #2d8757; opacity: 0.72; }
   .round-card.done .done-btn { display: none; }
   .round-card.done .round-label span::after { content: " ✓"; color: #2d8757; }
@@ -542,8 +547,9 @@ function parseTable(tableLines) {
 
 function splitTableRow(line) {
   // strip leading/trailing | then split
-  const s = line.trim().replace(/^\|/, "").replace(/\|$/, "");
-  return s.split("|").map(c => c.trim());
+  // a literal pipe typed into a cell is stored as \| — split only on unescaped pipes
+  const s = line.trim().replace(/^\|/, "").replace(/(^|[^\\])\|$/, "$1");
+  return s.replace(/\\\|/g, "\u0000").split("|").map(c => c.trim().replace(/\u0000/g, "|"));
 }
 
 //---------------------------------------------------------
@@ -623,6 +629,8 @@ function serializeSection(sec, out) {
 }
 
 function serializeTable(tbl) {
+  const esc = (c) => String(c || "").replace(/\|/g, "\\|");
+  tbl = { headers: tbl.headers.map(esc), data: tbl.data.map(r => r.map(esc)) };
   // Compute column widths
   const widths = tbl.headers.map((h, i) => {
     let w = h.length;
@@ -860,10 +868,22 @@ function renderBlock(card, sec, idx, focus) {
 
   // description (collapsed)
   const desc = sec.description.filter(l => l.trim()).join("\n").trim();
+  const started = sec.table && sec.table.data.some((r, ri) => rowDone(sec, ri));
   if (desc) {
     const d = document.createElement("details");
-    d.innerHTML = `<summary>Description</summary><div>${mdBlock(desc)}</div>`;
+    if (focus && !started) d.open = true;   // ramp, gates and setup visible before set 1
+    d.innerHTML = `<summary>Setup</summary><div>${mdBlock(desc)}</div>`;
     card.appendChild(d);
+  }
+
+  const emom = isEmom(sec);
+  if (emom) {
+    const eb = document.createElement("button");
+    eb.className = "emom-btn";
+    const n = sec.table.data.length;
+    eb.textContent = `▶ Start EMOM · ${n} rounds · 10 s lead-in`;
+    eb.onclick = (e) => { e.stopPropagation(); ensureTotalStarted(); startEmom(n, 60); };
+    card.appendChild(eb);
   }
 
   // table → round cards
@@ -884,14 +904,16 @@ function renderBlock(card, sec, idx, focus) {
         const doneBtn = document.createElement("button");
         doneBtn.className = "done-btn";
         doneBtn.textContent = "✓ Done";
-        doneBtn.onclick = (e) => { e.stopPropagation(); completeSet(sec, ri, restSecs); };
+        doneBtn.onclick = (e) => { e.stopPropagation(); completeSet(sec, ri, emom ? 0 : restSecs); };
         btns.appendChild(doneBtn);
       }
-      const restBtn = document.createElement("button");
-      restBtn.className = "rest-btn";
-      restBtn.textContent = `Rest ${fmtRest(restSecs)}`;
-      restBtn.onclick = (e) => { e.stopPropagation(); startTimer(restSecs); };
-      btns.appendChild(restBtn);
+      if (!emom) {   // EMOM rounds run off the minute clock, not a rest countdown
+        const restBtn = document.createElement("button");
+        restBtn.className = "rest-btn";
+        restBtn.textContent = `Rest ${fmtRest(restSecs)}`;
+        restBtn.onclick = (e) => { e.stopPropagation(); startTimer(restSecs); };
+        btns.appendChild(restBtn);
+      }
       label.appendChild(btns);
       rc.appendChild(label);
       const ghostIdx = kinds.findIndex(k => k === "ghost");
@@ -1100,6 +1122,12 @@ function loadFromFile(ev) {
 function loadSession(md, filename) {
   try {
     const model = parseMarkdown(md);
+    // keep an unsent session as a backup BEFORE anything persists: stopTotal() writes the
+    // current (empty welcome) state, which would wipe the dirty autosave first
+    try {
+      const old = JSON.parse(localStorage.getItem(LOCALSTORAGE_KEY) || "null");
+      if (old && old.model && old.dirty) localStorage.setItem(PREV_KEY, JSON.stringify(old));
+    } catch (e) { console.warn("backup failed", e); }
     stopTotal();
     state.rawMarkdown = md;
     state.model = model;
@@ -1110,11 +1138,6 @@ function loadSession(md, filename) {
     state.focusIndex = 0;
     state.summaryOpen = false;
     state.dirty = false;       // fresh load, nothing entered yet
-    // keep an unsent session as a backup before the new one overwrites the autosave slot
-    try {
-      const old = JSON.parse(localStorage.getItem(LOCALSTORAGE_KEY) || "null");
-      if (old && old.model && old.dirty) localStorage.setItem(PREV_KEY, JSON.stringify(old));
-    } catch (e) { console.warn("backup failed", e); }
     persist();
     requestWakeLock();
     render();
@@ -1460,15 +1483,17 @@ function updateWakeStatus() {
     el.innerHTML = `<span class="dot off"></span>Wake-lock not supported on this browser`;
     return;
   }
-  el.innerHTML = wakePref
-    ? `<span class="dot on"></span>Screen always ON · tap to turn off`
-    : `<span class="dot off"></span>Screen always OFF · tap to turn on`;
+  el.innerHTML = !wakePref
+    ? `<span class="dot off"></span>Screen always OFF · tap to turn on`
+    : wakeLock
+      ? `<span class="dot on"></span>Screen always ON · tap to turn off`
+      : `<span class="dot wait"></span>Screen lock not active yet · tap anywhere`;
 }
 
 //---------------------------------------------------------
 // Rest timer
 //---------------------------------------------------------
-let timerState = { running: false, endsAt: 0, duration: 0, tick: null, lastLeft: null, goClear: null };
+let timerState = { running: false, endsAt: 0, duration: 0, tick: null, lastLeft: null, goClear: null, emom: null };
 
 function toggleTimerMenu() {
   if (timerState.running) {
@@ -1498,7 +1523,62 @@ document.getElementById("timerPresets").addEventListener("click", (e) => {
   document.getElementById("timerPresets").classList.remove("show");
 });
 
+function isEmom(sec) { return !!(sec.table && /\bEMOM\b/i.test(sec.heading)); }
+
+function fabLabel(t) { const l = document.querySelector("#timerFab .label"); if (l) l.textContent = t; }
+
+// EMOM: one clock anchored to the start — round N begins at lead-in + (N-1) × period,
+// however long the work or the logging took. Beeps 3-2-1 before each minute, GO on it.
+function startEmom(rounds, period) {
+  if (timerState.tick) clearInterval(timerState.tick);
+  if (timerState.goClear) { clearTimeout(timerState.goClear); timerState.goClear = null; }
+  unlockAudio();
+  timerState.running = true;
+  timerState.lastLeft = null;
+  timerState.emom = { rounds, period, anchor: Date.now() + 10000, lastRound: 0 };
+  document.getElementById("timerFab").classList.add("running");
+  document.getElementById("timerFab").classList.remove("done");
+  timerState.tick = setInterval(updateTimer, 200);
+  updateTimer();
+}
+
+function updateEmom() {
+  unlockAudio();
+  const e = timerState.emom, t = (Date.now() - e.anchor) / 1000;
+  const disp = document.getElementById("timerDisplay");
+  let left, round;
+  if (t < 0) { round = 0; left = Math.ceil(-t); fabLabel("READY"); }
+  else {
+    round = Math.floor(t / e.period) + 1;
+    if (round > e.rounds) {   // finished
+      clearInterval(timerState.tick);
+      timerState.running = false; timerState.emom = null;
+      document.getElementById("timerFab").classList.remove("running");
+      document.getElementById("timerFab").classList.add("done");
+      fabLabel("EMOM"); disp.textContent = "DONE";
+      beep(1320, 0.8, 0.5);
+      if (navigator.vibrate) navigator.vibrate([200, 100, 400]);
+      timerState.goClear = setTimeout(() => {
+        timerState.goClear = null;
+        if (timerState.running) return;
+        document.getElementById("timerFab").classList.remove("done");
+        fabLabel("TIMER"); disp.textContent = "—";
+      }, 4000);
+      return;
+    }
+    left = Math.ceil(e.period - (t % e.period));
+    fabLabel(`R${round}/${e.rounds}`);
+  }
+  if (round !== e.lastRound) {   // a new round starts now
+    if (round > 0) { beep(1320, 0.5, 0.5); if (navigator.vibrate) navigator.vibrate(300); }
+    e.lastRound = round;
+  } else if (left !== timerState.lastLeft && left >= 1 && left <= 3) beep(880, 0.12, 0.35);
+  timerState.lastLeft = left;
+  disp.textContent = left >= 60 ? fmtClock(left) : `${left}`;
+}
+
 function startTimer(secs) {
+  timerState.emom = null; fabLabel("TIMER");
   if (timerState.tick) clearInterval(timerState.tick);   // never stack intervals
   if (timerState.goClear) { clearTimeout(timerState.goClear); timerState.goClear = null; }   // a pending GO-cleanup must not blank this countdown
   unlockAudio();   // started from a tap → unlock/resume the shared AudioContext so the end beep fires reliably on iOS
@@ -1514,12 +1594,14 @@ function startTimer(secs) {
 
 function stopTimer() {
   timerState.running = false;
+  timerState.emom = null; fabLabel("TIMER");
   clearInterval(timerState.tick);
   document.getElementById("timerFab").classList.remove("running", "done");
   document.getElementById("timerDisplay").textContent = "—";
 }
 
 function updateTimer() {
+  if (timerState.emom) return updateEmom();
   unlockAudio();   // keep the shared ctx warm through the whole rest — iOS suspends an idle ctx during long (3 min) rests, which silenced the 5s ticks. Re-resuming every 200ms means it's already running by the time the ticks fire.
   const left = Math.max(0, Math.ceil((timerState.endsAt - Date.now()) / 1000));
   const m = Math.floor(left / 60);
@@ -1697,7 +1779,10 @@ function rowDone(sec, ri) {
 function targetReps(tbl, row) {
   const ti = tbl.headers.findIndex(h => /target/i.test(h));
   if (ti < 0) return "";
-  const m = (row[ti] || "").replace(/\*/g, "").match(/^\s*(\d+(?:\.\d+)?)/);
+  const t = (row[ti] || "").replace(/\*/g, "");
+  const tm = t.match(/^\s*~?(\d+(?:\.\d+)?)\s*(s|sec|secs|seconds?|min|mins|minutes?)\b/i);
+  if (tm) return tm[1] + (/^m/i.test(tm[2]) ? " min" : " s");   // "55 s/side" → "55 s", "1 min" → "1 min"
+  const m = t.match(/^\s*(\d+(?:\.\d+)?)/);
   return m ? m[1] : "";
 }
 
@@ -1707,7 +1792,7 @@ function completeSet(sec, ri, restSecs) {
   if (reps) for (const i of repCols(t, k)) if (!(row[i] || "").trim()) row[i] = reps;
   ensureTotalStarted();
   autosave();
-  startTimer(restSecs);
+  if (restSecs && !timerState.emom) startTimer(restSecs);
   rerenderKeepScroll();
 }
 
@@ -1761,7 +1846,7 @@ function remainingSeconds() {
   for (const sec of state.model.sections) {
     if (isPassiveSection(sec)) continue;
     if (sec.type === "block" && sec.table) {
-      const per = isPerSide(sec.table) ? 2 : 1;
+      const per = isEmom(sec) ? 1 / 3 : isPerSide(sec.table) ? 2 : 1;
       sec.table.data.forEach((r, ri) => { if (!rowDone(sec, ri)) sets += per; });
     } else if (sec.type === "generic") {
       for (const it of sec.items) {
