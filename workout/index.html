@@ -272,7 +272,20 @@
     background: #2a5d8a; color: #fff; font-size: 1em; font-weight: 600;
   }
   .round-card.done { border-left-color: #2d8757; opacity: 0.72; }
-  .round-card.done .done-btn { display: none; }
+  .round-card.done .done-btn, .round-card.done .skip-btn { display: none; }
+  .skip-btn, .undo-btn {
+    background: #3a3a3a; color: #ccc; border: 1px solid #555; border-radius: 4px;
+    padding: 4px 10px; font-size: 0.85em; min-height: 32px;
+  }
+  .round-card.skipped { border-left-color: #777; opacity: 0.6; }
+  .round-card.skipped .round-label span::after { content: " ⤼ skipped"; color: #aaa; }
+  .skip-reason { color: #bbb; font-size: 0.9em; margin-top: 4px; }
+  .skip-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .skip-chips button {
+    background: #444; color: #fff; border: none; border-radius: 14px;
+    padding: 6px 12px; min-height: 36px; font-size: 0.9em;
+  }
+  .skip-block-btn { display: block; margin: 8px 0; }
   .round-card.done .round-label span::after { content: " ✓"; color: #2d8757; }
   .ghost-last { color: #777; font-size: 0.85em; margin-left: 6px; }
 
@@ -891,13 +904,29 @@ function renderBlock(card, sec, idx, focus) {
     const kinds = getColumnKinds(sec.table);
     sec.table.data.forEach((row, ri) => {
       const rc = document.createElement("div");
-      rc.className = "round-card" + (rowDone(sec, ri) ? " done" : "");
+      const skipped = isSkipped(sec, ri);
+      rc.className = "round-card" + (skipped ? " skipped" : rowDone(sec, ri) ? " done" : "");
       const label = document.createElement("div");
       label.className = "round-label";
       const roundName = row[0] || `Set ${ri + 1}`;
       label.innerHTML = `<span>Set ${escapeHtml(roundName)}</span>`;
       const btns = document.createElement("div");
       btns.className = "round-btns";
+      if (skipped) {
+        const ub = document.createElement("button");
+        ub.className = "undo-btn";
+        ub.textContent = "Undo skip";
+        ub.onclick = (e) => { e.stopPropagation(); unskipRow(sec, ri); };
+        btns.appendChild(ub);
+        label.appendChild(btns);
+        rc.appendChild(label);
+        const why = document.createElement("div");
+        why.className = "skip-reason";
+        why.textContent = "Reason: " + skipReason(sec, ri);
+        rc.appendChild(why);
+        card.appendChild(rc);
+        return;
+      }
       {
         // one tap: log the target reps into every empty Actual field, then start the rest.
         // Always rendered; CSS hides it while the row is done, so clearing a set brings it back.
@@ -913,6 +942,13 @@ function renderBlock(card, sec, idx, focus) {
         restBtn.textContent = `Rest ${fmtRest(restSecs)}`;
         restBtn.onclick = (e) => { e.stopPropagation(); startTimer(restSecs); };
         btns.appendChild(restBtn);
+      }
+      {
+        const sb = document.createElement("button");
+        sb.className = "skip-btn";
+        sb.textContent = "Skip";
+        sb.onclick = (e) => { e.stopPropagation(); toggleSkipChips(rc, (why) => skipRows(sec, [ri], why)); };
+        btns.appendChild(sb);
       }
       label.appendChild(btns);
       rc.appendChild(label);
@@ -961,6 +997,20 @@ function renderBlock(card, sec, idx, focus) {
       }
       card.appendChild(rc);
     });
+  }
+
+  // skip what's left of the block, one reason for all
+  if (sec.table) {
+    const open = sec.table.data.map((r, ri) => ri).filter(ri => !rowDone(sec, ri));
+    if (open.length > 1 || (open.length === 1 && sec.table.data.length > 1 && open.length < sec.table.data.length)) {
+      const wrap = document.createElement("div");
+      const bb = document.createElement("button");
+      bb.className = "skip-btn skip-block-btn";
+      bb.textContent = open.length === sec.table.data.length ? "Skip this block" : `Skip remaining ${open.length} set${open.length > 1 ? "s" : ""}`;
+      bb.onclick = (e) => { e.stopPropagation(); toggleSkipChips(wrap, (why) => skipRows(sec, open, why)); };
+      wrap.appendChild(bb);
+      card.appendChild(wrap);
+    }
   }
 
   // coaching — collapsed in overview, expanded in focus mode
@@ -1093,7 +1143,7 @@ function appendNotesBox(card, sec) {
 function inferPlaceholder(headerLabel) {
   const h = headerLabel.toLowerCase();
   if (h.includes("rpe")) return "1–10";
-  if (h.includes("actual")) return "reps / load";
+  if (h.includes("actual")) return "reps (load goes in Load)";
   if (h.includes("reps")) return "e.g. 10";
   return "";
 }
@@ -1796,6 +1846,67 @@ function completeSet(sec, ri, restSecs) {
   rerenderKeepScroll();
 }
 
+//---------------------------------------------------------
+// Skip a set (or the rest of a block) with a reason.
+// Stored in the rep columns as "skip (reason)" — counts as done for Next / ETA,
+// never as a half-filled set, and round-trips through the markdown.
+//---------------------------------------------------------
+const SKIP_REASONS = ["Pain / niggle", "Gate", "Fatigue", "Time", "Equipment", "Other…"];
+
+function skipCols(sec) {
+  const t = sec.table, k = getColumnKinds(t), reps = repCols(t, k);
+  return reps.length ? reps : k.map((x, i) => x === "rpe" ? i : -1).filter(i => i > 0);
+}
+function isSkipped(sec, ri) {
+  const row = sec.table.data[ri];
+  return skipCols(sec).some(i => /^skip\b/i.test((row[i] || "").trim()));
+}
+function skipReason(sec, ri) {
+  const row = sec.table.data[ri];
+  for (const i of skipCols(sec)) {
+    const m = (row[i] || "").trim().match(/^skip\b\s*\(?(.*?)\)?$/i);
+    if (m) return m[1] || "—";
+  }
+  return "—";
+}
+function toggleSkipChips(host, onPick) {
+  const old = host.querySelector(".skip-chips");
+  if (old) { old.remove(); return; }
+  const box = document.createElement("div");
+  box.className = "skip-chips";
+  for (const r of SKIP_REASONS) {
+    const b = document.createElement("button");
+    b.textContent = r;
+    b.onclick = (e) => {
+      e.stopPropagation();
+      let why = r;
+      if (r === "Other…") {
+        why = (prompt("Why skip?") || "").trim();
+        if (!why) return;
+      }
+      onPick(why.replace(/[()]/g, ""));
+    };
+    box.appendChild(b);
+  }
+  host.appendChild(box);
+}
+function skipRows(sec, rows, why) {
+  const cols = skipCols(sec);
+  for (const ri of rows) {
+    const row = sec.table.data[ri];
+    for (const i of cols) row[i] = `skip (${why})`;
+  }
+  ensureTotalStarted();
+  autosave();
+  rerenderKeepScroll();
+}
+function unskipRow(sec, ri) {
+  const row = sec.table.data[ri];
+  for (const i of skipCols(sec)) if (/^skip\b/i.test((row[i] || "").trim())) row[i] = "";
+  autosave();
+  rerenderKeepScroll();
+}
+
 function rerenderKeepScroll() {
   const main = document.getElementById("app");
   const y = window.scrollY, my = main.scrollTop;
@@ -1817,7 +1928,8 @@ function missingEntries() {
     if (sec.type !== "block" || !sec.table) continue;
     const t = sec.table, k = getColumnKinds(t);
     const cols = repCols(t, k).concat(k.map((x, i) => x === "rpe" ? i : -1).filter(i => i > 0));
-    t.data.forEach(row => {
+    t.data.forEach((row, ri) => {
+      if (isSkipped(sec, ri)) return;
       const filled = cols.filter(i => (row[i] || "").trim());
       if (!filled.length || filled.length === cols.length) return;
       const miss = cols.filter(i => !(row[i] || "").trim()).map(i => t.headers[i]);
