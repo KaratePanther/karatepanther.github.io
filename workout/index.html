@@ -272,7 +272,8 @@
     background: #2a5d8a; color: #fff; font-size: 1em; font-weight: 600;
   }
   .round-card.done { border-left-color: #2d8757; opacity: 0.72; }
-  .round-card.done .done-btn, .round-card.done .skip-btn { display: none; }
+  .round-card.done .done-btn, .round-card.done .skip-btn, .round-card.done .hold-btn { display: none; }
+  .hold-btn { display: block; width: 100%; margin: 8px 0; padding: 12px; border: 0; border-radius: 10px; background: #1f4d7a; color: #fff; font-size: 1em; font-weight: 700; }
   .skip-btn, .undo-btn {
     background: #3a3a3a; color: #ccc; border: 1px solid #555; border-radius: 4px;
     padding: 4px 10px; font-size: 0.85em; min-height: 32px;
@@ -377,6 +378,7 @@
 const VAULT_NAME = "My Idea Garden";
 const SESSION_PATH_PREFIX = "AI-Workspace/health/workouts/sessions/";
 const LOCALSTORAGE_KEY = "workoutapp.v1.state";
+const HOLD_LEAD = 5;   // seconds between tapping "Start 55 s" and the hold starting
 const PREV_KEY = "workoutapp.v1.prevUnsent";   // unsent session pushed aside by loading a new one
 
 //---------------------------------------------------------
@@ -969,6 +971,7 @@ function renderBlock(card, sec, idx, focus) {
   }
 
   // table → round cards
+  let refreshSkipBlock = () => {};   // set below; keeps "Skip remaining N" in step with typed sets
   if (sec.table) {
     const kinds = getColumnKinds(sec.table);
     sec.table.data.forEach((row, ri) => {
@@ -1021,6 +1024,14 @@ function renderBlock(card, sec, idx, focus) {
       }
       label.appendChild(btns);
       rc.appendChild(label);
+      const holdSecs = emom ? 0 : targetSeconds(sec.table, row);
+      if (holdSecs) {   // carries and holds: time the work itself (tap once per side)
+        const hb = document.createElement("button");
+        hb.className = "hold-btn";
+        hb.textContent = `▶ Start ${holdSecs} s` + (/side/i.test(sec.heading + " " + row.join(" ")) ? " · tap once per side" : "");
+        hb.onclick = (e) => { e.stopPropagation(); ensureTotalStarted(); startHold(holdSecs); };
+        rc.appendChild(hb);
+      }
       const ghostIdx = kinds.findIndex(k => k === "ghost");
       const targetIdx = sec.table.headers.findIndex(h => /target/i.test(h));
 
@@ -1045,6 +1056,7 @@ function renderBlock(card, sec, idx, focus) {
             ensureTotalStarted();   // first entry starts the total clock; NO auto rest timer
             autosave();
             rc.classList.toggle("done", rowDone(sec, ri));
+            refreshSkipBlock();
           };
           fld.appendChild(inp);
           if (isLoad) {
@@ -1088,6 +1100,7 @@ function renderBlock(card, sec, idx, focus) {
             if (v) ensureTotalStarted();
             autosave();
             rc.classList.toggle("done", rowDone(sec, ri));
+            refreshSkipBlock();
           }, timed));
         } else { // read-only planned value
           const pre = document.createElement("div");
@@ -1106,15 +1119,21 @@ function renderBlock(card, sec, idx, focus) {
 
   // skip what's left of the block, one reason for all
   if (sec.table) {
-    const open = sec.table.data.map((r, ri) => ri).filter(ri => !rowDone(sec, ri));
-    if (open.length > 1 || (open.length === 1 && sec.table.data.length > 1 && open.length < sec.table.data.length)) {
+    const total = sec.table.data.length;
+    const openRows = () => sec.table.data.map((r, ri) => ri).filter(ri => !rowDone(sec, ri));
+    if (total > 1) {
       const wrap = document.createElement("div");
       const bb = document.createElement("button");
       bb.className = "skip-btn skip-block-btn";
-      bb.textContent = open.length === sec.table.data.length ? "Skip this block" : `Skip remaining ${open.length} set${open.length > 1 ? "s" : ""}`;
-      bb.onclick = (e) => { e.stopPropagation(); toggleSkipChips(wrap, (why) => skipRows(sec, open, why)); };
+      refreshSkipBlock = () => {
+        const n = openRows().length;
+        wrap.style.display = n ? "" : "none";
+        bb.textContent = n === total ? "Skip this block" : `Skip remaining ${n} set${n > 1 ? "s" : ""}`;
+      };
+      bb.onclick = (e) => { e.stopPropagation(); toggleSkipChips(wrap, (why) => skipRows(sec, openRows(), why)); };
       wrap.appendChild(bb);
       card.appendChild(wrap);
+      refreshSkipBlock();
     }
   }
 
@@ -1734,8 +1753,15 @@ function updateEmom() {
   disp.textContent = left >= 60 ? fmtClock(left) : `${left}`;
 }
 
+// Timed set: 5 s to pick up the weight (READY), a GO beep, then the hold itself (HOLD → STOP).
+function startHold(secs) {
+  startTimer(HOLD_LEAD);
+  timerState.hold = { secs, working: false };
+  fabLabel("READY");
+}
+
 function startTimer(secs) {
-  timerState.emom = null; fabLabel("TIMER");
+  timerState.emom = null; timerState.hold = null; fabLabel("TIMER");
   if (timerState.tick) clearInterval(timerState.tick);   // never stack intervals
   if (timerState.goClear) { clearTimeout(timerState.goClear); timerState.goClear = null; }   // a pending GO-cleanup must not blank this countdown
   unlockAudio();   // started from a tap → unlock/resume the shared AudioContext so the end beep fires reliably on iOS
@@ -1751,7 +1777,7 @@ function startTimer(secs) {
 
 function stopTimer() {
   timerState.running = false;
-  timerState.emom = null; fabLabel("TIMER");
+  timerState.emom = null; timerState.hold = null; fabLabel("TIMER");
   clearInterval(timerState.tick);
   document.getElementById("timerFab").classList.remove("running", "done");
   document.getElementById("timerDisplay").textContent = "—";
@@ -1770,12 +1796,24 @@ function updateTimer() {
     if (left >= 1 && left <= 5) beep(880, 0.12, 0.35);   // short high tick
     timerState.lastLeft = left;
   }
+  if (left <= 0 && timerState.hold && !timerState.hold.working) {   // lead-in over → the hold starts
+    timerState.hold.working = true;
+    timerState.endsAt += timerState.hold.secs * 1000;
+    timerState.lastLeft = null;
+    fabLabel("HOLD");
+    document.getElementById("timerDisplay").textContent = "GO";
+    beep(1320, 0.5, 0.5);
+    if (navigator.vibrate) navigator.vibrate(300);
+    return;
+  }
   if (left <= 0) {
+    const wasHold = !!timerState.hold;
+    timerState.hold = null;
     clearInterval(timerState.tick);
     timerState.running = false;
     document.getElementById("timerFab").classList.remove("running");
     document.getElementById("timerFab").classList.add("done");
-    document.getElementById("timerDisplay").textContent = "GO";
+    document.getElementById("timerDisplay").textContent = wasHold ? "STOP" : "GO";
     beep(1320, 0.6, 0.5);   // longer, higher final beep
     if (navigator.vibrate) navigator.vibrate([200, 100, 200, 100, 400]);
     if (timerState.goClear) clearTimeout(timerState.goClear);
@@ -1783,6 +1821,7 @@ function updateTimer() {
       timerState.goClear = null;
       if (timerState.running) return;   // a new rest started in the meantime
       document.getElementById("timerFab").classList.remove("done");
+      fabLabel("TIMER");
       document.getElementById("timerDisplay").textContent = "—";
     }, 4000);
   }
@@ -1943,6 +1982,12 @@ function targetReps(tbl, row) {
   return m ? m[1] : "";
 }
 
+// Length of a timed set in seconds: "55 s/side" → 55, "1 min" → 60; 0 for a reps target
+function targetSeconds(tbl, row) {
+  const m = targetReps(tbl, row).match(/^(\d+(?:\.\d+)?) (s|min)$/);
+  return m ? Math.round(parseFloat(m[1]) * (m[2] === "min" ? 60 : 1)) : 0;
+}
+
 function completeSet(sec, ri, restSecs) {
   const t = sec.table, k = getColumnKinds(t), row = t.data[ri];
   const reps = targetReps(t, row);
@@ -1999,9 +2044,12 @@ function toggleSkipChips(host, onPick) {
 }
 function skipRows(sec, rows, why) {
   const cols = skipCols(sec);
+  if (!sec.skipPrev) sec.skipPrev = {};
   for (const ri of rows) {
+    if (rowDone(sec, ri)) continue;   // finished since the button was drawn → never overwrite it
     const row = sec.table.data[ri];
-    for (const i of cols) row[i] = `skip (${why})`;
+    sec.skipPrev[ri] = {};            // what was already typed, so Undo skip can put it back
+    for (const i of cols) { sec.skipPrev[ri][i] = row[i] || ""; row[i] = `skip (${why})`; }
   }
   ensureTotalStarted();
   autosave();
@@ -2009,7 +2057,9 @@ function skipRows(sec, rows, why) {
 }
 function unskipRow(sec, ri) {
   const row = sec.table.data[ri];
-  for (const i of skipCols(sec)) if (/^skip\b/i.test((row[i] || "").trim())) row[i] = "";
+  const prev = (sec.skipPrev && sec.skipPrev[ri]) || {};   // empty when the skip came from a loaded file
+  for (const i of skipCols(sec)) if (/^skip\b/i.test((row[i] || "").trim())) row[i] = prev[i] || "";
+  if (sec.skipPrev) delete sec.skipPrev[ri];
   autosave();
   rerenderKeepScroll();
 }
