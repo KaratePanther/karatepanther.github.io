@@ -2130,6 +2130,15 @@ function bulletSets(text) {
   return x ? parseInt(x[1], 10) : 1;
 }
 
+// Time for one bullet. Short holds ("5×10 s", up to 20 s) cost ~1 min a set, everything else 3 min.
+function bulletSecs(text) {
+  const m = text.replace(/\*/g, "").match(/\d+\s*[×x]\s*(\d+)\s*(?:s|sec)\b/i);
+  return bulletSets(text) * (m && parseInt(m[1], 10) <= 20 ? 60 : SET_SECS);
+}
+
+// "Adductor block, only if the gate hurt" / "OPTIONAL": no time counted until something in it is logged.
+function isOptionalSection(sec) { return /\bonly if\b|\boptional\b/i.test(sec.heading); }
+
 // The session as timed steps, same arithmetic as the Est. time line: sets × 3 min (per-side
 // rows ×2, EMOM rounds 1 min) + 13 min, here 9 warmup + 4 cooldown. Ramp sets get ~1 min each,
 // taken from their own block's total and pooled with set 1, so the session total doesn't change.
@@ -2139,6 +2148,12 @@ function timeSteps() {
   let working = false;   // any ramp or set logged: unticked warmup items no longer cost time
   state.model.sections.forEach((sec, si) => {
     if (isPassiveSection(sec)) return;
+    if (isOptionalSection(sec)) {
+      const started = sec.type === "block" && sec.table
+        ? sec.table.data.some((r, ri) => rowDone(sec, ri)) || (sec.rampDone || []).some(Boolean)
+        : sec.type === "generic" ? sec.items.some(it => typeof it === "object" && it.done) : true;
+      if (!started) return;
+    }
     if (sec.type === "block" && sec.table) {
       const n = sec.table.data.length;
       const total = n * SET_SECS * (isEmom(sec) ? 1 / 3 : isPerSide(sec.table) ? 2 : 1);
@@ -2153,7 +2168,7 @@ function timeSteps() {
       sec.items.forEach((it, i) => {
         const done = typeof it === "object" && it.done;
         if (done) working = true;
-        steps.push({ id: si + ":" + i, si, done, secs: bulletSets(typeof it === "string" ? it : it.text) * SET_SECS });
+        steps.push({ id: si + ":" + i, si, done, secs: bulletSecs(typeof it === "string" ? it : it.text) });
       });
     } else if (sec.type === "checklist") {
       const warm = /^warmup/i.test(sec.heading);
