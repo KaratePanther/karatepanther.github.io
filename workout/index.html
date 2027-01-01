@@ -194,6 +194,18 @@
   .summary-body .sum-list { margin: 4px 0; padding-left: 18px; }
   .summary-body .sum-list li { margin: 2px 0; }
 
+  /* header row: session summary toggle + settings gear */
+  .head-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .mini.gear { position: relative; flex: none; width: 44px; min-width: 44px; min-height: 44px; padding: 0; font-size: 1.6em; line-height: 1; background: transparent; color: #aaa; }
+  .gear .gear-dot {
+    display: none; position: absolute; top: 5px; right: 5px;
+    width: 9px; height: 9px; border-radius: 50%; background: #c98a1b;
+  }
+  .gear.warn .gear-dot { display: block; }
+  .settings-panel { display: none; margin-top: 8px; border-top: 1px solid #444; }
+  .settings-panel.show { display: block; }
+  .set-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; }
+
   /* top bar: total timer + view toggle + wake status */
   .topbar {
     display: flex; align-items: center; justify-content: space-between;
@@ -239,6 +251,7 @@
     font-size: 0.8em; color: #888; margin-top: 8px; cursor: pointer;
     display: flex; align-items: center;
   }
+  .wake-status.set-row { justify-content: flex-start; gap: 0; margin-top: 0; min-height: 44px; font-size: 0.95em; color: inherit; }
   .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; margin-right: 6px; }
   .dot.on { background: #2d8757; }
   .dot.off { background: #777; }
@@ -812,15 +825,18 @@ function renderSession(app) {
   head.className = "card";
   head.innerHTML = `
     <h1>${escapeHtml(m.title)}</h1>
-    <div class="summary-head" id="summaryHead" onclick="toggleSummary()"><span class="arrow">▾</span> Session summary</div>
+    <div class="head-row">
+      <div class="summary-head" id="summaryHead" onclick="toggleSummary()"><span class="arrow">▾</span> Session summary</div>
+      <button class="mini gear" id="gearBtn" onclick="toggleSettings()" aria-label="Settings" aria-expanded="${settingsOpen}" aria-controls="settingsPanel">⚙︎<span class="gear-dot"></span></button>
+    </div>
     <div class="summary-body" id="summaryBody"><div class="meta meta-inner">${mdLinesToHtml(m.preamble)}</div></div>
-    <div class="topbar">
-      <div></div>
-      <div class="topbar-btns">
+    <div class="settings-panel ${settingsOpen ? 'show' : ''}" id="settingsPanel">
+      <div class="wake-status set-row" id="wakeStatus" onclick="toggleWakeLock()"></div>
+      <div class="set-row">
+        <span>View: ${state.viewMode === 'focus' ? 'Focus (one section)' : 'Overview (full scroll)'}</span>
         <button class="mini" id="viewToggle" onclick="toggleView()">${state.viewMode === 'focus' ? 'Overview' : 'Focus'}</button>
       </div>
     </div>
-    <div class="wake-status" id="wakeStatus" onclick="toggleWakeLock()"></div>
     <div class="btn-row" style="margin-top:8px">
       <button class="ghost" onclick="resetSession()">Load different session</button>
     </div>
@@ -1553,7 +1569,16 @@ function parseRestSeconds(heading) {
 //---------------------------------------------------------
 // View mode (overview / focus)
 //---------------------------------------------------------
+// Settings panel (gear in the header): screen-on + view toggle. Not persisted, opens closed.
+let settingsOpen = false;
+function toggleSettings() {
+  settingsOpen = !settingsOpen;
+  document.getElementById("settingsPanel")?.classList.toggle("show", settingsOpen);
+  document.getElementById("gearBtn")?.setAttribute("aria-expanded", String(settingsOpen));
+}
+
 function toggleView() {
+  settingsOpen = false;
   state.viewMode = state.viewMode === "focus" ? "overview" : "focus";
   persist();
   render();
@@ -1653,6 +1678,8 @@ document.addEventListener("touchend", () => { if (wakePref && !wakeLock) request
 document.addEventListener("click", () => { if (wakePref && !wakeLock) requestWakeLock(); }, { passive: true });
 
 function updateWakeStatus() {
+  // gear dot = screen-on is wanted but the phone isn't holding the lock
+  document.getElementById("gearBtn")?.classList.toggle("warn", "wakeLock" in navigator && wakePref && !wakeLock);
   const el = document.getElementById("wakeStatus");
   if (!el) return;
   if (!("wakeLock" in navigator)) {
